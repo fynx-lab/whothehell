@@ -12,6 +12,22 @@ path = "src/bin/handlescan.rs"
 name = "powerscan"
 path = "src/bin/powerscan.rs"
 
+[[bin]]
+name = "audioscan"
+path = "src/bin/audioscan.rs"
+
+[dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_Devices_FunctionDiscovery",
+] }
+
 [profile.release]
 opt-level = 2
 panic = "abort"

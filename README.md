@@ -5,7 +5,7 @@
 > Windows 上的"元凶定位器"：文件删不掉、U 盘拔不出、端口起不来、电脑不睡 / 半夜自己醒、独显莫名工作、不知道谁在出声——
 > **打开它，不用输入任何东西，3 秒给出"谁干的 + 为什么 + 怎么处理"**，用完即关。
 
-- **状态**：🔬 **Phase 0 进行中** —— Spike A：非提权 + 提权对照已完成，**部分通过**（缺 Win10 基线 / 5 个真实用户样本 / Defender 全盘）；Spike B：提权下与 `powercfg` 对齐成功，**部分通过**（缺双基线与非空唤醒历史）。报告见 `docs/spikes/`。
+- **状态**：🔬 **Phase 0 进行中** —— Spike A（句柄）：非提权 + 提权对照完成，部分通过；Spike B（电源）：提权下与 `powercfg` 对齐成功，部分通过；**Spike D（音频 / M5 亮点）：非提权跑通，部分通过**（2 条验收假设被推翻，见报告）。报告见 `docs/spikes/`。
 - **归属**：Fynx 桌面产品矩阵 — 永久免费的口碑与信任工具。
 - **许可证**：[MIT](LICENSE)（已开源，2026-12-26）。
 - **产品红线**：零常驻 · 零联网 · 零驱动 · 零注入 · 开源 MIT · 不做电脑管家。
@@ -20,6 +20,7 @@
 | [`docs/research/03-tech-stack-and-distribution.md`](docs/research/03-tech-stack-and-distribution.md) | GUI 栈实测数据、Slint 许可、代码签名、杀软误报、分发渠道、系统基线 |
 | [`docs/spikes/handle-scan.md`](docs/spikes/handle-scan.md) | **Spike A 报告**：句柄深扫实测（通道 A/B 对照、新踩到的阻塞坑、预算取值、待办） |
 | [`docs/spikes/power.md`](docs/spikes/power.md) | **Spike B 报告**：电源四件套实测（哪些要提权、与 `powercfg` 逐条对齐、结构体布局与 `Size` 语义坑） |
+| [`docs/spikes/audio.md`](docs/spikes/audio.md) | **Spike D 报告**（M5）：音频会话实测 —— 静音后 `GetPeakValue` **不归零**、`PID 0` 系统声音也会出声、端点/会话/麦克风枚举 |
 | [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | 32 条功能候选池（打分排序）+ 跨模块能力 + 命名结果 + 增长设计 |
 | [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | v1.0 原始方向草案（归档，不再维护） |
 
@@ -37,9 +38,9 @@
 
 ## 现阶段最该做的三件事
 
-1. **Spike D — 音频会话（M5“谁在发声”）**：Q1 已拍板为 V0.1 亮点，优先级最高。
-2. **Spike A/B 双基线（Win10 19045）+ Defender 全盘扫描门禁**（提权对照已完成；见 `docs/spikes/handle-scan.md` §6、`docs/spikes/power.md` §4）。
-3. **UI 栈骨架（Rust + Slint）+ “打开即自动初检”原型**（Q3/Q5 已拍板）；同时补齐尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
+1. ~~Spike D — 音频会话（M5“谁在发声”）~~ ✅ 非提权跑通，报告 `docs/spikes/audio.md`；待补：**多活动输出（插 HDMI/蓝牙）**、**麦克风实时占用（带麦 app）**。
+2. **UI 栈骨架（Rust + Slint）+ “打开即自动初检”原型**（Q3/Q5 已拍板，下一个开发项）；同时回写 02 号文档/plan 的 4 处实测勘误（待确认）。
+3. **Spike A/B 双基线（Win10 19045）+ Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
 > 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。
