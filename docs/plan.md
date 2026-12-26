@@ -112,16 +112,16 @@
 
 | 模块 | 用户痛点 | 技术路径（详见 02 号文档） | 权限 | 关键约束 / 已知坑 |
 |---|---|---|---|---|
-| **M1 文件/目录被谁锁** | 删不掉、改不了名、移动失败 | 双通道：RM（`RmStartSession/RmRegisterResources/RmGetList`）+ 句柄深扫（`NtQuerySystemInformation(SystemExtendedHandleInformation)` → `DuplicateHandle` → `NtQueryObject`，**子进程隔离 + 预算 + 可取消**） | 普通权限（部分场景需提权） | RM **不支持目录**、看不到**只读共享**；`NtQueryObject` 会**永久阻塞**（须先按对象类型过滤 + 访问掩码黑名单 + 超时）；路径必须用 **FileIdInfo** 身份比对（8.3/硬链接/卷 GUID） |
+| **M1 文件/目录被谁锁** | 删不掉、改不了名、移动失败 | 双通道：RM（`RmStartSession/RmRegisterResources/RmGetList`）+ 句柄深扫（`NtQuerySystemInformation(SystemExtendedHandleInformation)` → `DuplicateHandle` → `NtQueryObject`，**子进程隔离 + 预算 + 可取消**） | 普通权限（部分场景需提权） | RM **不支持目录**；`NtQueryObject` 与 `GetFileInformationByHandleEx(FileIdInfo)` 都会**永久阻塞**（须先按对象类型过滤 + 工作线程超时 + 按 PID 熔断；⚠️ 实测：访问掩码黑名单不能用于必经路径，会漏报）；路径用 **FileIdInfo** 身份比对（8.3/硬链接/卷 GUID） |
 | **M2 U 盘/移动盘为何弹不出** | "设备正在使用中"但不说谁 | 复用 M1：可移动盘符 → `QueryDosDevice`/卷 GUID → 过滤落在该卷上的句柄 → 处置 → 触发弹出（`CM_Request_Device_Eject`，V0.2 再考虑 `FSCTL_DISMOUNT_VOLUME` 强卸） | 普通权限（服务占用需提权） | `explorer.exe` 是最常见元凶，**不许建议杀它**；要区分"快速删除"策略（此时本不需安全弹出）；要让用户明白强卸 ≈ 拔盘 |
 | **M3 端口被谁占用** | 本地服务起不来 | `GetExtendedTcpTable/GetExtendedUdpTable`（`OWNER_PID_ALL`，**v4+v6 都要**）+ 进程路径/命令行；**无主时的保留端口段诊断** | 普通权限（补全路径/命令行/服务归因需提权） | PID 4 (System) 只能归因到"内核/HTTP.sys"；**"没人占但起不来" = 保留段**，这是本模块的差异化钩子 |
-| **M4 谁阻止了睡眠 / 谁唤醒了它** | 半夜自己亮屏、合盖发烫 | `NtPowerInformation` 未公开信息类：`GetPowerRequestList`（请求类型 DISPLAY/SYSTEM/AWAYMODE/EXECUTION + reason）、`SystemWakeSource`、`LastWakeTime`、`WakeTimerList`；辅以 Kernel-Power 事件日志（42/1/107）；`powercfg` 文本解析作交叉校验与降级 | **`powercfg /requests` 需管理员**，我们同样如此，必须明示 | 不伪造单进程功耗（只有 SRUM/E3 事后估计）；`[DRIVER]` 请求没有进程名，如实展示；**未公开 API 在 Win10 19045 / Win11 26200 行为可能不同 → Phase 0 双系统验证** |
+| **M4 谁阻止了睡眠 / 谁唤醒了它** | 半夜自己亮屏、合盖发烫 | `NtPowerInformation` 未公开信息类：`GetPowerRequestList`（请求类型 DISPLAY/SYSTEM/AWAYMODE/EXECUTION + reason）、`SystemWakeSource`、`LastWakeTime`、`WakeTimerList`；辅以 Kernel-Power 事件日志（42/1/107）；`powercfg` 文本解析作交叉校验与降级 | **`powercfg /requests` 需管理员**，我们同样如此，必须明示；⚠️ **实测（2026-12-26，Spike B）**：非管理员下 `GetPowerRequestList(45)` / `WakeTimerList(50)` 返回 `STATUS_ACCESS_DENIED`；**仅 `LastWakeTime(14)` / `SystemWakeSource(35)` 免提权可用**；`powercfg /devicequery wake_armed` 也免提权。UI 规则：只显示 `PowerRequestCount` 之和 > 0 的条目（与 `powercfg` 一致；实测 20 条里只有 2 条计数非零） | 不伪造单进程功耗（只有 SRUM/E3 事后估计）；`[DRIVER]` 请求没有进程名，如实展示；**未公开 API 在 Win10 19045 / Win11 26200 行为可能不同 → Phase 0 双系统验证** |
 
 #### 梯队 2 — P1（V0.1 选 1 项，其余进 V0.2）
 
 | 模块 | 用户痛点 | 技术路径 | 权限 | 评估 |
 |---|---|---|---|---|
-| **M5 谁在发声 / 一键静音** ⭐推荐 | 一堆标签页和软件，不知道谁在响 | `IMMDeviceEnumerator` → `IAudioSessionManager2::GetSessionEnumerator` → `IAudioSessionControl2::GetProcessId` + `IAudioMeterInformation::GetPeakValue`；`ISimpleAudioVolume::SetMute` 做**每会话静音** | **免管理员** | 已验证、实现最轻、演示效果最强（静音后 VU 立刻归零）、零风险 → **V0.1 首选亮点** |
+| **M5 谁在发声 / 一键静音** ⭐推荐 | 一堆标签页和软件，不知道谁在响 | `IMMDeviceEnumerator` → `IAudioSessionManager2::GetSessionEnumerator` → `IAudioSessionControl2::GetProcessId` + `IAudioMeterInformation::GetPeakValue`；`ISimpleAudioVolume::SetMute` 做**每会话静音** | **免管理员** | 已验证、实现最轻、演示效果最强（⚠️ 实测 2026-12-26：**静音后 `GetPeakValue` 不归零**，VU 归零要由 UI 按 `GetMute` 处理；`PID 0` 系统声音也能出声且归因不到进程）、零风险 → **V0.1 首选亮点（已拍板 Q1）** |
 | **M6 独显上在跑什么** | 未玩游戏独显常亮、风扇起飞 | PDH `\GPU Engine(*)\Utilization Percentage`（实例名 `pid_<pid>_luid_0x..._engtype_<type>`）+ `Running Time` 差分 + DXGI `AdapterLuid`→型号 归因；显存用 `\GPU Process Memory` | **免管理员** | 差异化最强但误报风险最高（不能宣称"独显被唤醒"，只能说"独显上有活动"）；`NextValue` 单实例数十~数百 ms → 必须后台采样。**Phase 0 必过 spike** |
 | **M7 摄像头/麦克风被谁用** | 怀疑后台偷看偷听 | `HKCU/HKLM\...\CapabilityAccessManager\ConsentStore\{microphone,webcam}`（`NonPackaged` 下 `LastUsedTimeStart/Stop`，FILETIME；`Stop==0` = 进行中）+（待验证）Core Audio Capture 会话做实时 | 免管理员 | 纯读零风险；**最大风险是文案**（必须写"上次使用记录"，不能写"正在偷看"）；注册表只留最近一次 |
 
@@ -258,7 +258,7 @@
 4. **Spike C — GPU 归因**
    - 过关：双显卡笔记本上，浏览器刷网页时独显无活动；跑 3D 应用时正确归因到 PID；LUID→型号映射正确；采样线程不卡 UI。
 5. **Spike D — 音频会话**
-   - 过关：多标签浏览器 + 播放器 + 静音的会话 三者状态区分正确；一键静音后 `GetPeakValue` 归零；多输出设备（HDMI/蓝牙）都能枚举到；顺带验证 Capture 会话能否用于麦克风实时占用。
+   - 过关：多标签浏览器 + 播放器 + 静音的会话 三者状态区分正确；一键静音后 `GetMute=true`（⚠️ 实测 2026-12-26：**`GetPeakValue` 不会归零**，VU 视觉归零由 UI 按 `GetMute` 处理；`PID 0` 系统声音会话可能 Active 且带峰值且归因不到进程）；多输出设备（HDMI/蓝牙）都能枚举到；顺带验证 Capture 会话能否用于麦克风实时占用。
 6. **基线样本库**：准备 10 个可复现的"真实占用"样本（PowerShell 写锁、只读打开、VS 构建锁、WSL/Docker、Excel 打开 U 盘文件、视频播放器、Vite 开发服、Hyper-V 保留端口、`PowerCreateRequest` 测试程序、Chrome 播放音频），全部脚本化 —— 它们同时是**自动化测试资产**。
 7. **UI 栈验证**：Slint 跑一个含"卡片 + 虚拟化表格 + 右键菜单 + 深浅色 + 中文/英文 + 125%/150% DPI"的骨架，量出体积/启动/RSS 并与 3.3 红线比对。
 8. **竞品亲测**：把 PowerToys File Locksmith、Handle、wholock、TCPView、`powercfg` 在同样 10 个样本上跑一遍，产出**实测对比表**（这张表既是产品设计依据，也是未来首发帖最有说服力的素材）。

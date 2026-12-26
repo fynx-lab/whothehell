@@ -16,7 +16,7 @@
 - `RmStartSession` → `RmRegisterResources` → `RmGetList` → `RmEndSession`（`rstrtmgr.dll`）。
 - 已核实限制：
   - **不支持目录**（传目录常直接返回 `ERROR_ACCESS_DENIED(5)`，这是 PowerToys 与社区共同踩到的坑）；
-  - 只覆盖"重启管理器意义上的占用"（写锁、模块加载），**只读共享句柄看不见**；
+  - 只覆盖"重启管理器意义上的占用"（写锁、模块加载）。⚠️ **实测修正（2026-12-26，Spike A）**：**只读共享打开（`FileAccess=Read` + `FileShare.ReadWrite`）RM 也会报出该 PID**（原写“只读共享句柄看不见”不成立）；见 `../spikes/handle-scan.md` §3.1；
   - 第三方文件系统过滤驱动会遮蔽结果（社区 issue 明确提到 error 5 与过滤驱动的关联）；
   - 返回结构 `RM_PROCESS_INFO` 给出 PID、应用名、服务短名、应用类型（Service/Critical）。
 - 何时失败：`ERROR_MORE_DATA` 需先拿 `pnProcInfoNeeded` 再重取（标准写法）。
@@ -26,7 +26,12 @@
 - 已核实的高风险点：
   1. **`NtQueryObject(ObjectNameInformation)` 会永久阻塞**（同步管道等句柄；社区有大量案例，含具体 `GrantedAccess` 掩码如 `0x1A019F`、对象类型编号 30 等）；
   2. 不能靠"跳过 pipe 类型"绕过——`GetFileType` 同样可能阻塞（旧 mailing list 记录）；
-  3. 因此必须**先按 `ObjectTypeIndex` 过滤（只查 File 类型）+ `GrantedAccess` 黑名单**，且**必须在隔离的执行体里调用并允许超时放弃**。
+  3. 因此必须**先按 `ObjectTypeIndex` 过滤（只查 File 类型）**，且**必须在隔离的执行体里调用并允许超时放弃**。
+  - ⚠️ **实测修正（2026-12-26，Spike A）**：
+    - **`GetFileInformationByHandleEx(FileIdInfo)` 本身也会永久阻塞**（不只是 `NtQueryObject`）；阻塞样本见 `../spikes/handle-scan.md` §4。→ FileId 探测同样要进可超时/可放弃的执行体；
+    - **`GrantedAccess` 黑名单不能用于 `find` 的必经路径**：`0x12019F` / `0x120089` 既是阻塞句柄的掩码也是**真实文件句柄**的掩码（按黑名单跳会直接漏报）；只能当 `all` 类纯优化场景的加速手段；
+    - 需**按 PID 熔断**（单进程可有上百个阻塞句柄；无熔断时 `find` 要 30.5 s，加熔断+50 ms 超时降到 3.8 s）；
+    - 提权后仍约 2 200 个句柄打不开（提权不是“全部”）。
 - 已核实的两种工程解法：
   - PowerToys：在专门的原生线程里跑 `NtQueryObject`，超时则判死锁；
   - go-handle：cgo 起的原生线程，管道超时后**杀掉该线程**；
@@ -41,7 +46,7 @@
 | 场景 | 期望 | 通道 |
 |---|---|---|
 | PowerShell 子进程写锁 → RM 应报出该 PID，退出后消失 | 命中 | A |
-| 只读打开（`FileStream` 不写）→ RM 报不出 | 命中 | B |
+| 只读打开（`FileStream` 不写）——⚠️ **实测（2026-12-26）：RM 也会命中**（原写“报不出”不成立）；两通道都命中 | 命中 | A+B |
 | Visual Studio 锁 `build/` 目录 | 命中目录 | B |
 | WSL / Docker 持有文件 | 命中 | B（可能需要提权） |
 | 全表扫描期间存在同步管道句柄 | **不得挂起**，按预算截断并提示 | B |
@@ -110,6 +115,9 @@
   - **枚举所有活动 render 端点**（HDMI/蓝牙耳机/USB 声卡），不只默认设备，否则"我明明在响却没显示"；
   - 一个进程可有**多个会话**（多标签页/多窗口）→ 按 PID 聚合，但保留会话明细与"静音"粒度；
   - 状态：`AudioSessionStateActive` / `Inactive` / `Expired`；挂起未播放的会话不要显示成"正在发声"（用 `GetPeakValue > 0` 或状态双条件）；
+  - ⚠️ **实测修正（2026-12-26，Spike D）**：**静音后 `GetPeakValue` 不会归零**（0.3662 → 0.3662，20 次采样一致；电平表在音量/静音之前）。→ “一键静音后 VU 归零”必须**由 UI 按 `GetMute` 主动处理**，不能等 API 自己归零；
+  - ⚠️ **实测修正**：**`PID 0`（系统声音）会话也会 Active 且带峰值**（winmm/`PlaySound` 类路径归因不到进程）→ 文案写“系统声音（无法归因到具体程序）”，不要写“Windows 提示音”；
+  - 强杀播放进程后会话 3 s 内直接消失（`Expired` 实际未观测到）。以上详见 `../spikes/audio.md`。
   - 会话标识：`GetSessionInstanceIdentifier` 用于稳定去重；`ISimpleAudioVolume::SetMute` 做**每会话静音**（不动系统音量）。
 - 扩展（待验证）：把 `DataFlow` 换成 `Capture` 枚举**麦克风占用**，可作为"谁在偷开麦"的实时补充（比注册表强，注册表只有上次记录）。
 - 边界：**独占模式**（WASAPI exclusive）拿不到普通会话；不要在 V0.1 承诺"检测独占"。V0.1 只承诺"正在出声 + 一键静音"。
