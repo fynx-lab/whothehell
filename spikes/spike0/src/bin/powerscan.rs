@@ -134,35 +134,48 @@ fn wstr_at(buf: &[u8], off: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&v))
 }
 
-/// 解析 DIAGNOSTIC_BUFFER（`diag_off` 是它在整个输出缓冲里的绝对偏移）
+/// 解析 DIAGNOSTIC_BUFFER（ 是它在整个输出缓冲里的绝对偏移）
+///
+/// 实测（Win11 26300 提权）： 字段**不是 sizeof(DIAGNOSTIC_BUFFER)=40**，
+/// 而是「诊断块总字节数，含后面的变长字符串」——实测值 124 / 252 / 180 / 100 / 26x …
+/// 所以只能校验  且 ，不能要求 == 40。
 fn describe_diag(buf: &[u8], diag_off: usize) -> String {
     if diag_off + size_of::<DiagnosticBuffer>() > buf.len() {
         return "<诊断块越界>".into();
     }
     let d: DiagnosticBuffer = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(diag_off) as *const DiagnosticBuffer) };
-    if d.Size != size_of::<DiagnosticBuffer>() {
-        return format!("<诊断块尺寸异常 Size={} 期望=40>", d.Size);
+    if d.Size < size_of::<DiagnosticBuffer>() || diag_off + d.Size > buf.len() {
+        return format!("<诊断块尺寸异常 Size={} 可用={}>", d.Size, buf.len().saturating_sub(diag_off));
     }
-    let who = match d.CallerType {
-        0 => "内核/驱动".to_string(),
+    let (who, extra) = match d.CallerType {
+        0 => {
+            // 内核/驱动：union 里是设备描述偏移 + 设备路径偏移
+            let path_off = (d.IdOrLow as u64) | ((d.TagOrHigh as u64) << 32);
+            let desc = if d.OffsetA != 0 { wstr_at(buf, diag_off.wrapping_add(d.OffsetA)).unwrap_or_default() } else { String::new() };
+            let path = if path_off != 0 { wstr_at(buf, diag_off.wrapping_add(path_off as usize)).unwrap_or_default() } else { String::new() };
+            let mut s = String::from("内核/驱动");
+            if !desc.is_empty() { s.push_str(&format!(" [{desc}]")); }
+            if !path.is_empty() { s.push_str(&format!(" {path}")); }
+            (s, String::new())
+        }
         1 | 2 => {
             let img = wstr_at(buf, diag_off.wrapping_add(d.OffsetA)).unwrap_or_else(|| "<无镜像名>".into());
             let kind = if d.CallerType == 1 { "进程" } else { "共享服务进程" };
-            format!("{kind} PID={} {}", d.IdOrLow, img)
+            (format!("{kind} PID={} {}", d.IdOrLow, img), String::new())
         }
-        other => format!("未知 CallerType={other}"),
+        other => (format!("未知 CallerType={other}"), String::new()),
     };
+    let _ = extra;
     let reason = if d.ReasonOffset != 0 {
         let ro = diag_off.wrapping_add(d.ReasonOffset);
         if ro + 32 <= buf.len() {
             let flags = u32::from_le_bytes([buf[ro], buf[ro + 1], buf[ro + 2], buf[ro + 3]]);
-            let simple_off = usize::from_le_bytes(buf[ro + 8..ro + 16].try_into().unwrap());
+            let off1 = usize::from_le_bytes(buf[ro + 8..ro + 16].try_into().unwrap());
             if flags & 1 != 0 {
-                wstr_at(buf, ro.wrapping_add(simple_off)).unwrap_or_else(|| format!("<reason flags={flags:#x} 无字符串>"))
+                wstr_at(buf, ro.wrapping_add(off1)).unwrap_or_else(|| format!("<reason flags={flags:#x} 无字符串>"))
             } else {
-                let name_off = simple_off;
                 let res_id = u16::from_le_bytes([buf[ro + 16], buf[ro + 17]]);
-                let s = wstr_at(buf, ro.wrapping_add(name_off)).unwrap_or_default();
+                let s = wstr_at(buf, ro.wrapping_add(off1)).unwrap_or_default();
                 format!("<资源字符串 {s} #{res_id}>")
             }
         } else {
@@ -171,11 +184,7 @@ fn describe_diag(buf: &[u8], diag_off: usize) -> String {
     } else {
         String::new()
     };
-    if reason.is_empty() {
-        who
-    } else {
-        format!("{who} | reason: {reason}")
-    }
+    if reason.is_empty() { who } else { format!("{who} | reason: {reason}") }
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +257,7 @@ fn cmd_wake() {
 }
 
 fn cmd_requests() {
+    let hex = std::env::args().any(|a| a == "--hex");
     println!("== GetPowerRequestList (class 45) ==");
     match query(GET_POWER_REQUEST_LIST, 8192) {
         Ok((buf, _)) => {
@@ -276,6 +286,11 @@ fn cmd_requests() {
                     .collect();
                 println!("  [{i}] mask={:#04x} 请求={} ", r.SupportedRequestMask, if kinds.is_empty() { "—".to_string() } else { kinds.join(",") });
                 println!("       {}", describe_diag(&buf, diag_off));
+                if hex && i < 4 {
+                    let end = (off + 128).min(buf.len());
+                    let hx: Vec<String> = buf[off..end].chunks(8).map(|c| c.iter().map(|b| format!("{b:02X}")).collect::<String>()).collect();
+                    println!("       HEX({}..{}) {}", off, end, hx.join(" "));
+                }
                 if std::env::var("SPIKE_DEBUG").is_ok() {
                     let raw = &buf[diag_off..diag_off + 40];
                     println!("       raw diag: {}", raw.iter().map(|b| format!("{b:02X}")).collect::<String>());
@@ -300,6 +315,10 @@ fn cmd_timers() {
                 }
                 let next = usize::from_le_bytes(buf[off..off + 8].try_into().unwrap());
                 let due = i64::from_le_bytes(buf[off + 8..off + 16].try_into().unwrap());
+                // 空表时内核仍返回 1 个全零条目（powercfg /waketimers 此时说"系统中不存在活动的唤醒计时器"）
+                if next == 0 && due == 0 && buf[off..off + 64].iter().all(|b| *b == 0) {
+                    break;
+                }
                 let period = u32::from_le_bytes(buf[off + 16..off + 20].try_into().unwrap());
                 let boot = boot_time_epoch();
                 let due_str = if due > 0 {
