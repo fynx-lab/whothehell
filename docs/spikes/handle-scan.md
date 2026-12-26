@@ -1,0 +1,140 @@
+# Spike A — 句柄深扫验证报告（Phase 0）
+
+> 状态：**部分通过（非管理员视角，本机单基线）** —— 提权对照、Win10 19045 基线、5 个真实用户样本、Defender 扫描仍待做（见文末）。
+> 日期：2026-12-26 ｜ 机器：`ZI-MSI`，Windows 11 **10.0.26300.10251**（x64），当前进程**未提权**
+> 工具：`spikes/spike0`（Rust 1.96 / `x86_64-pc-windows-msvc`，零外部依赖，纯 `extern "system"` FFI）
+> 样本：`spikes/samples/s01..s05`，编排脚本 `spikes/samples/run-spike-a.sh`
+
+---
+
+## 1. 结论（能直接拿去用的事实）
+
+| 问题 | 实测结论 |
+|---|---|
+| `NtQuerySystemInformation(SystemExtendedHandleInformation=64)` 可取全表？ | ✅ 可。本机 **281k–288k 个句柄**，缓冲 4 MB 起步按 `STATUS_INFO_LENGTH_MISMATCH` 动态扩容到 **11–22 MB**（波动大，随机器负载变化） |
+| `ObjectTypeIndex` 能动态映射成类型名？ | ✅ 73 个类型；**本机 `File` 索引 = 42**（索引是机器/版本相关，必须运行时解析，不能写死） |
+| 通道 B 能命中「谁占着这个文件/目录」？ | ✅ 用 `(卷序列号 + FileId)` 精确匹配，4 个样本全部命中（写锁 / 只读 / 目录 CWD / WSL 持有），**不做字符串比路径** |
+| 会遇到阻塞并挂起吗？ | ⚠️ **会，而且比 02 号文档写的更多一类**（见 §4 新坑）。用「工作线程 + 50 ms 超时 + 杀线程重建 + 按 PID 熔断」后**全程未挂起** |
+| 每次深扫代价 | **≈ 3.8 s**（非管理员，22k 候选 File 句柄，其中 ~56 个阻塞句柄各吃 1 次 50 ms 超时） |
+| 非管理员能看到多少 | 22 108 个候选 File 句柄里，**约 6 000 个属于打不开的进程**（服务 / 其他用户 / 受保护进程）→ 非管理员结果**必然不全**，必须如实提示 |
+| 通道 A（Restart Manager）够用吗？ | ❌ 不够，但**比文档预期强**：写锁命中、**只读打开也命中**（见 §3.1，与 02 号文档 §F1 的假设相反）；**目录直接 rc=5** |
+| 通道 A + B 组合 | ✅ 互补成立：A 快（0.33–0.66 s，官方 API）但**不支持目录**；B 慢（~3.8 s）但目录/只读/WSL 都能定位 |
+
+---
+
+## 2. 实现要点（`spikes/spike0/src/bin/handlescan.rs`）
+
+```
+handlescan types              类型索引表（自检用）
+handlescan rm <path>...       通道 A：RmStartSession/RmRegisterResources/RmGetList（rstrtmgr.dll，动态解析）
+handlescan find <path>...     通道 B：按 FileId 精确匹配占用者
+handlescan all --budget-ms N  通道 B：全表取名（含预算截断 / 超时 / 熔断统计）
+```
+
+- **结构体 x64 布局自检**：启动即校验 `SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX`=40、`OBJECT_TYPE_INFORMATION`=104、`FILE_ID_INFO`=24、`PROCESSENTRY32W`=568、`UNICODE_STRING`=16 —— 布局错会直接 `exit(2)`，避免拿垃圾数据当结论。**踩过一次**：`PROCESSENTRY32W` 我先按 556 写了，真值 568（尾部对齐填充）。这类错误不校验就静默错。
+- **ntdll / rstrtmgr 全部 `LoadLibraryW + GetProcAddress` 动态解析**，kernel32 才静态链接 → 天然具备"API 缺失降级"能力。
+- **阻塞隔离**：所有可能阻塞的调用（`GetFileInformationByHandleEx(FileIdInfo)`、`NtQueryObject(ObjectNameInformation)`）都送进独立工作线程，主线程 `recv_timeout(50 ms)`，超时即 `TerminateThread` + 重建线程（spike 级方案；**生产版按 plan D5 用子进程隔离**）。
+- **按 PID 熔断**：同一 PID 超时达到阈值（`find` 用 1 次/进程，`all` 用 1 次/进程）后**跳过它剩下的全部句柄**并计入「熔断跳过」。没有熔断时 `find` 一次要 **30.5 s**（143 次超时 × 200 ms）；加了熔断 + 50 ms 超时降到 **3.8 s**。
+- **预算截断**：`all` 模式有总预算（回合计时），截断时明确输出「结果不全」。
+
+---
+
+## 3. 样本对照结果（`spikes/samples/run-spike-a.sh`，2026-12-26）
+
+样本（脚本均为 UTF-8 **带 BOM**，PowerShell 5.1 必须）：
+
+| 样本 | 做什么 |
+|---|---|
+| `s01-write-lock.ps1` | `FileShare.None` 写锁（等价 Excel/Word 打开） |
+| `s02-readonly-open.ps1` | 只读 + `FileShare.ReadWrite`（资源管理器预览类） |
+| `s03-dir-lock.ps1` | 子进程工作目录 = 目标目录（持有目录句柄，模拟 VS/build 目录锁） |
+| `s04-wsl-hold.sh` | WSL 里 `exec 3< /mnt/d/...` 持有 Windows 盘文件 |
+| `s05-sync-pipe.ps1` | 同步命名管道 + 写满挂起（阻塞地雷复现） |
+
+### 3.1 通道 A vs 通道 B
+
+| 场景 | 通道 A（RM） | 通道 B（句柄表） |
+|---|---|---|
+| S1 写锁 `.txt` | ✅ 命中 powershell（**329 ms**） | ✅ 命中（access `0x12019f`，3.8 s） |
+| S2 只读打开 | ✅ **也命中**（360 ms）！ | ✅ 命中（access `0x120089`） |
+| S3 目录锁 `dirlock\` | ❌ **rc=5**（ERROR_ACCESS_DENIED，7 ms） | ✅ 命中子进程 CWD 句柄（access `0x100020`） |
+| S4 WSL 持有 `s4.txt` | ✅ 命中 `dllhost.exe` pid 31084（350 ms） | ✅ 命中同一个 `dllhost.exe`（access `0x120089`） |
+| S5 同步管道挂起写入存在时全表扫描 | — | ✅ **不挂起**（`all` 预算 5 s，实跑 **1.18 s**） |
+
+**与调研文档不一致、需要更新认识的两条：**
+
+1. **`只读打开` Restart Manager 也报得出来**（02 号文档 §F1 写的是"只读共享句柄看不见"）。实测 `FileAccess=Read, FileShare=ReadWrite` 的句柄 RM 照样返回该 PID。推论：**"RM 只覆盖写锁"这个假设不成立**，通道 A 覆盖面比预期大；通道 B 的价值主要在**目录**与**精确到句柄/访问掩码**上。后续要用更多样本（例如只读映射、内存映射文件、删除挂起）再钉一次边界。
+2. **WSL 持文件的占用者是 `dllhost.exe`（COM Surrogate）**，不是 `wslhost.exe`/`vmmem`（9p 访问宿主在 Windows 侧以 COM Surrogate 代理出现）。**UX 含义**：报"dllhost.exe 占着你的文件"对用户毫无意义，必须配"这是 WSL / Linux 子系统的文件代理，请到 WSL 里结束对应进程"这类解释；不要直接展示裸进程名了事。
+
+### 3.2 通道 B 的量化数据（`find`，非管理员）
+
+| 指标 | 数值（反复 8 次运行的范围） |
+|---|---|
+| 系统句柄总数 | 281k – 288k |
+| `File` 类型句柄（PID>0） | 18.6k – 23.3k |
+| 候选（过滤后） | ≈ 22.1k |
+| 复制失败（DuplicateHandle 失败） | 1 – 19 |
+| 打不开的目标进程（OpenProcess 拒绝） | 约 5.9k – 6.1k 个句柄 |
+| 探测超时（阻塞句柄，线程被杀） | 56 – 57（稳定在 56 附近） |
+| 熔断跳过句柄 | ≈ 1 070 |
+| **单次耗时** | **3.76 – 3.90 s** |
+| 命中 | 每个场景 1 条（正确） |
+
+### 3.3 `all`（全表取名 + 预算）
+
+```
+File 类型句柄（PID>0） : 18654      已取名 : 14017
+无名（已关闭/无权限）  : 142        黑名单跳过 : 4388
+复制失败              : 4481       超时（线程被杀）: 14
+熔断跳过句柄          : 105        预算截断 : 否
+耗时 : 1179 ms（预算 5000 ms）
+```
+（样本 S5 正在持有「写满的同步管道」时跑的，**没有挂起**。）
+
+---
+
+## 4. 新踩到的坑（务必写进生产实现）
+
+1. **`GetFileInformationByHandleEx(FileIdInfo)` 本身就会永久阻塞**，不只是 `NtQueryObject(ObjectNameInformation)`。
+   实测阻塞的句柄样本（非管理员，进程名 / 句柄 / access）：
+   `TGitCache.exe 0x318 0x12019f`、`msedgewebview2.exe 0x15c 0x1a019f`、`chrome.exe 0x104 0x1a019f`、
+   `herdr-core.exe 0x23c 0x120189`、`OpenConsole.exe 0x278 0x120189`、`pwsh.exe 0x68 0x12019f`、`Proxifier.exe 0x333c 0x12019f`。
+   → 任何"先探 FileId 再说"的写法都必须放进可超时/可放弃的执行体。**02 号文档 F1 只提了 NtQueryObject，需要补这条。**
+2. **不能按 `GrantedAccess` 黑名单过滤候选**：`0x12019F`（写锁）和 `0x120089`（只读）既是阻塞句柄的掩码，**也是真实文件句柄的掩码**。S1 写锁样本正是 `0x12019f` —— 早期按黑名单跳过直接导致**漏报**（命中从 1 变 0）。黑名单只能当 `all` 这种"纯优化"场景的加速手段，不能进 `find` 的必经路径。
+3. **按 PID 熔断是必需的**（上面 §3.2 的数字）：单进程（如 TortoiseGit 缓存）就可能贡献上百个阻塞句柄。
+4. **PowerShell 5.1 脚本必须 UTF-8 with BOM**：无 BOM 时中文注释被按 GBK 解读，`param(...)` 直接解析失败（`UnexpectedToken`）。
+5. `NtQueryObject(ObjectTypesInformation)` 的条目 stride = `104 + align8(TypeName.MaximumLength)`，起始偏移 8（ULONG 后 4 字节对齐填充）；用 `TypeIndex` 字段反查验证过（`File`→42 与句柄统计自洽）。
+
+---
+
+## 5. 预算与工程取值建议（给 Phase 1 MVP）
+
+- **通道 A 永远先跑**（< 0.7 s，含 RM 会话开销）；目录直接跳过通道 A（已知 rc=5）。
+- **通道 B 权限**：默认非管理员，结果区必须显示"另有约 N 个句柄属于无权查看的进程，以管理员重扫可补全"（N 从统计里取，本机约 6 000）。
+- **超时取值**：单次 probe 超时 **50 ms**（正常 probe 是微秒级，50 ms 已是 3 个数量级余量；更小会误杀、更大浪费）。
+- **熔断阈值**：`find` 1 次/进程（已够），若要更保守可用 2 次（代价是 +50 ms/进程）。
+- **总预算**：`find` 目标 **≤ 4 s**（当前 3.8 s 是非管理员单线程结果）；`all` 默认 5 s 预算可覆盖（实测 1.18 s）。
+- **生产版隔离**：按 plan D5 用**子进程**做深扫（可取消/可进度/崩溃不传染）；本 spike 的"杀线程"只用于验证机制可行，不进产品。
+- 想再快：候选探测并行到 4 个 worker（阻塞句柄窗口 56 × 50 ms 会被摊薄到 ~0.8 s），或把超时时间做成随预算自适应。
+
+---
+
+## 6. 还没做的（退出条件未满足部分）
+
+- [ ] **管理员对照**：提权后重跑 `run-spike-a.sh`（预期：打不开的进程数从 ~6 000 掉到近 0，能命中服务/系统进程句柄）。
+- [ ] **Win10 19045 基线**：`File` 类型索引、`SystemExtendedHandleInformation` 行为、阻塞句柄集合都要复测。
+- [ ] **Defender 全盘扫描 0 检出**（R1 风险门禁）。
+- [ ] **5 个真实用户样本**（≥90% 命中率）—— 需要真人，脚本替代不了。
+- [ ] 更多占用形态：内存映射文件（`Section`）、删除挂起（delete-pending）、网络共享句柄、U 盘（F2）。
+- [ ] `find` 的"熔断"是否造成漏报：被熔断的 PID 里若恰好有真占用者会漏 —— 需要设计"被熔断 PID 列表"并在 UI 上提示"这些进程的句柄未能检查"。
+
+## 7. 复现
+
+```bash
+# 构建（Windows 侧 cargo）
+cmd.exe /c "cd /d D:\Side\whodunit\spikes\spike0 && C:\Users\zi\.cargo\bin\cargo.exe build --release"
+# 一键跑 Spike A（起样本 → 通道 A/B → 全表 → 收尾）
+bash spikes/samples/run-spike-a.sh
+# 收尾（若中途打断）
+bash spikes/samples/cleanup.sh
+```

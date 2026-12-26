@@ -1,0 +1,17 @@
+[package]
+name = "spike0"
+version = "0.1.0"
+edition = "2021"
+description = "Whodunit Phase 0 spikes (handle deep-scan / power) — zero external dependencies, raw Win32 FFI"
+
+[[bin]]
+name = "handlescan"
+path = "src/bin/handlescan.rs"
+
+[[bin]]
+name = "powerscan"
+path = "src/bin/powerscan.rs"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
