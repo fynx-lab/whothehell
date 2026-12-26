@@ -1,0 +1,18 @@
+[package]
+name = "whodunit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Whodunit 的 UI 无关探测层（句柄 / 电源 / 音频），只依赖 Win32 官方接口"
+
+[dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_Devices_FunctionDiscovery",
+] }

@@ -22,6 +22,7 @@
 | [`docs/spikes/power.md`](docs/spikes/power.md) | **Spike B 报告**：电源四件套实测（哪些要提权、与 `powercfg` 逐条对齐、结构体布局与 `Size` 语义坑） |
 | [`docs/spikes/audio.md`](docs/spikes/audio.md) | **Spike D 报告**（M5）：音频会话实测 —— 静音后 `GetPeakValue` **不归零**、`PID 0` 系统声音也会出声、端点/会话/麦克风枚举 |
 | [`docs/spikes/ui-bakeoff.md`](docs/spikes/ui-bakeoff.md) | **UI 栈对比**：本机实量 CPUI vs GPUI vs Slint（体积/启动/内存/是否用 GPU）+ 生态与许可对比 |
+| [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（初检 20–27 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
 | [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | 32 条功能候选池（打分排序）+ 跨模块能力 + 命名结果 + 增长设计 |
 | [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | v1.0 原始方向草案（归档，不再维护） |
 
@@ -31,7 +32,7 @@
 |---|---|
 | Q1 V0.1 亮点 | **M5「谁在发声」**（音频会话，免管理员） |
 | Q2 开源 | **是，MIT**（见 [`LICENSE`](LICENSE)） |
-| Q3 技术栈 | **Rust + Slint**（GUI） |
+| Q3 技术栈 | **Rust + CPUI**（UI 框架；同日由 Slint 改定，实测依据 `docs/spikes/ui-bakeoff.md`） |
 | Q4 命名 | **`Whodunit`（谁干的）** |
 | Q5 打开即自动初检 | **做**（先上，看实测再调 300 ms 预算） |
 
@@ -40,7 +41,7 @@
 ## 现阶段最该做的三件事
 
 1. ~~Spike D — 音频会话（M5“谁在发声”）~~ ✅ 非提权跑通，报告 `docs/spikes/audio.md`；待补：**多活动输出（插 HDMI/蓝牙）**、**麦克风实时占用（带麦 app）**。
-2. **UI 栈骨架 + “打开即自动初检”原型**（Q3/Q5 已拍板）；UI 框架待试：**CPUI（推荐试验）vs Slint（现拍板）**，实测对比见 `docs/spikes/ui-bakeoff.md`（CPUI 4.0 MB exe / 22 MB WS / 不碰 GPU；Slint 12.3 MB / 87 MB / 走 GPU；GPUI 9.3 MB / 117–158 MB / D3D11）。
+2. **UI 原型已跑通（CPUI）** ✅：`crates/ui` + `crates/core`，打开即初检（20–27 ms）、“谁在发声”+一键静音、拖放占位；见 `docs/spikes/ui-prototype.md`。**下一步：把 M1 句柄深扫（`spikes/spike0` → `crates/core`，子进程隔离 + 预算）接进 GUI**。
 3. **Spike A/B 双基线（Win10 19045）+ Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。

@@ -1,0 +1,18 @@
+[package]
+name = "whodunit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Whodunit（谁干的）—— 打开即初检的 Windows 元凶定位器（UI：CPUI）"
+
+[[bin]]
+name = "whodunit"
+path = "src/main.rs"
+
+[dependencies]
+whodunit-core = { path = "../core" }
+cpui = "0.4.3"
+
+[profile.release]
+opt-level = 2
+panic = "abort"

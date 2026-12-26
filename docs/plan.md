@@ -330,7 +330,7 @@
 | D5 | 深扫一律子进程隔离 + 预算截断 | 三家前车之鉴；可取消/可进度 | ✅ 建议采纳 |
 | D6 | V0.1 不做"关闭远程句柄" | `handle.exe -c` 自带高危 + 杀软启发式 | ✅ 建议采纳 |
 | D7 | 开源（**MIT**，2026-12-26 拍板） | 系统级工具的信任是唯一通货；且 SignPath 免费签名路径要求开源 | ✅ **已拍板（Q2）：MIT** |
-| D8 | 技术栈 **Rust + Slint**（2026-12-26 拍板） | 实测数据 + 单一 exe + 20–25 MB RSS | ✅ **已拍板（Q3）：Rust（Slint）** |
+| D8 | 技术栈 **Rust + CPUI**（2026-12-26 拍板；此前曾定 Slint，同日改为 CPUI） | 本机实测：CPUI 4.0 MB exe / 22 MB WS / **不碰 GPU**（Slint 12.3 MB / 87 MB / 走 GPU；GPUI 9.3 MB / 117–158 MB / D3D11），见 `docs/spikes/ui-bakeoff.md` | ✅ **已拍板（Q3）：Rust + CPUI** |
 | D9 | 零常驻 / 零联网 / 零驱动 / 零遥测 | 品牌承诺与架构一致 | ✅ 建议采纳 |
 | D10 | 产品名 / 仓库名 **`Whodunit`**（中文副名：谁干的） | 直译定位 + 自带"案件/嫌疑人/证据/结案"词汇体系 | ✅ **已拍板（2026-12-26 仓库改名 Whodunit）** |
 | D11 | **打开即自动初检（做）**（2026-12-26 拍板） | “3 秒给出答案”的实现方式；启动时跑 5 个廉价探测器，守住 300 ms 预算 | ✅ **已拍板（Q5）：做（先上，看实测再调）** |
@@ -350,7 +350,10 @@
 → 需接受的事实：Slint 的 Royalty-free 许可不影响我们自有代码保持 MIT（官方 FAQ 明确），但要在“关于”里落实署名；且代码会被抄——护城河在品牌与迭代速度，不在代码。
 → 落地：已加 `LICENSE`（MIT, 2026 Fynx），仓库已于 2026-12-26 转为 **public**。
 
-**Q3. 技术栈？ → ✅ 已拍板（2026-12-26）：Rust（GUI 用 Slint；若“Rust CPUI”本意是 C++ 的 UI 层，告知即改）。**
+**Q3. 技术栈？ → ✅ 已拍板（2026-12-26）：Rust + CPUI（UI 框架 CPUI 0.4.x，Apache-2.0；从最初的 Slint 改为 CPUI）。**
+- 依据：本机三框架实测（`docs/spikes/ui-bakeoff.md`）—— CPUI 4.0 MB / 22 MB WS / 纯 CPU 不加载任何 GPU 栈；Slint 12.3 MB / 87 MB / GPU；GPUI 9.3 MB / 117–158 MB / 必须最新 stable。
+- **风险与对策**：CPUI 才 4 周大（0.2→0.4 两周 6 个版本）→ ① 锁版本 0.4.3；② UI 层与 `crates/core`（探测）严格分离，换框架只动 `crates/ui`；③ 空间不足时退路 = Slint。
+- 已落地：`crates/ui`（CPUI 原型，含“打开即自动初检”）+ `crates/core`，见 `docs/spikes/ui-prototype.md`。
 → 原推荐 Slint：Rust（首选）或 C++（若 Kyna Player 已是 C++/Slint，则优先复用工具链与 CI）。实测数据见 03 号文档 §1。Tauri/egui/WinUI 3 均有数据或工程理由排除。退路：Win32 自绘。
 → 全部 spike 代码（`spikes/spike0`）已经就是 Rust、零外部依赖，与拍板一致。
 

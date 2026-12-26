@@ -1,4 +1,5 @@
 # Rust / Cargo 构建产物
+/target/
 spikes/spike0/target/
 spikes/ui-bakeoff/*/target/
 

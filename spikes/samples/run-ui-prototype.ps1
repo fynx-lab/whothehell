@@ -1,0 +1,61 @@
+﻿# 启动 whodunit.exe，量内存/初检耗时，并截一张窗口图（验证 CPUI 渲染 + 中文）
+param(
+    [string]$Exe = 'D:\Side\whodunit\target\release\whodunit.exe',
+    [string]$Shot = 'D:\Side\whodunit\spikes\tmp\whodunit-ui.png'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class W32 {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+}
+"@
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$p = Start-Process -FilePath $Exe -PassThru
+$hwnd = [IntPtr]::Zero
+while ($sw.ElapsedMilliseconds -lt 15000) {
+    $p.Refresh()
+    if ($p.HasExited) { break }
+    if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $p.MainWindowHandle; break }
+    Start-Sleep -Milliseconds 5
+}
+$sw.Stop()
+Write-Output ("window visible after {0} ms (pid {1})" -f $sw.ElapsedMilliseconds, $p.Id)
+Start-Sleep -Milliseconds 2500
+$p.Refresh()
+Write-Output ("WorkingSet {0:N1} MB / Private {1:N1} MB" -f ($p.WorkingSet64 / 1MB), ($p.PrivateMemorySize64 / 1MB))
+
+$r = New-Object W32+RECT
+for ($k = 0; $k -lt 25; $k++) {
+    $p.Refresh()
+    $hwnd = $p.MainWindowHandle
+    if ($hwnd -ne [IntPtr]::Zero) {
+        [W32]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+        if (($r.R - $r.L) -gt 200) { break }
+    }
+    Start-Sleep -Milliseconds 200
+}
+if ($hwnd -ne [IntPtr]::Zero) {
+    [W32]::SetForegroundWindow($hwnd) | Out-Null
+    Start-Sleep -Milliseconds 500
+    [W32]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+    $w = $r.R - $r.L; $h = $r.B - $r.T
+    if ($w -gt 0 -and $h -gt 0) {
+        $bmp = New-Object System.Drawing.Bitmap $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $hdc = $g.GetHdc()
+        $ok = [W32]::PrintWindow($hwnd, $hdc, 2)
+        $g.ReleaseHdc($hdc)
+        if (-not $ok) { $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size) }
+        $bmp.Save($Shot, [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bmp.Dispose()
+        Write-Output ("shot: {0} ({1}x{2})" -f $Shot, $w, $h)
+    }
+}
+try { if (-not $p.HasExited) { $p.Kill() } } catch { }
