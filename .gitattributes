@@ -1,0 +1,16 @@
+# 仓库同时被 WSL git（/usr/bin/git）与 Windows Git for Windows 访问，
+# 后者全局 core.autocrlf=true，会与前者（autocrlf=false）产生换行分歧。
+# 统一锁死为 LF，避免同一文件在两套 git 下反复显示被修改。
+* text=auto eol=lf
+
+# 二进制/文档资产不做换行转换
+*.png binary
+*.ico binary
+*.jpg binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.exe binary
+*.dll binary
+*.zip binary
