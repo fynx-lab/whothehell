@@ -1,0 +1,34 @@
+import { Button, LineEdit, Slider } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "Whodunit UI bakeoff — Slint";
+    width: 640px;
+    height: 360px;
+
+    property <int> count: 0;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+
+        Text {
+            text: "Whodunit UI bakeoff — clicked " + count + " times";
+        }
+
+        Button {
+            text: "Click";
+            clicked => { count += 1; }
+        }
+
+        LineEdit {
+            placeholder-text: "输入点什么（测中文输入法）";
+        }
+
+        Slider {
+            width: 200px;
+            minimum: 0;
+            maximum: 10;
+            value: count;
+        }
+    }
+}

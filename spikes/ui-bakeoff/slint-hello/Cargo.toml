@@ -1,0 +1,15 @@
+[package]
+name = "slint-hello"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+slint = "1.19"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
