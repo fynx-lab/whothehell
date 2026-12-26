@@ -3,6 +3,9 @@
 spikes/spike0/target/
 spikes/ui-bakeoff/*/target/
 
+# 打包产物（Win10 基线套件 zip 等）
+dist/
+
 # 本地 spike 测试夹具（样本运行时生成）
 spikes/tmp/
 

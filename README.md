@@ -42,7 +42,7 @@
 
 1. ~~Spike D — 音频会话（M5“谁在发声”）~~ ✅ 非提权跑通，报告 `docs/spikes/audio.md`；待补：**多活动输出（插 HDMI/蓝牙）**、**麦克风实时占用（带麦 app）**。
 2. **UI 原型已跑通（CPUI）** ✅：`crates/ui` + `crates/core`，打开即初检（20–27 ms）、“谁在发声”+一键静音、拖放占位；见 `docs/spikes/ui-prototype.md`。**下一步：把 M1 句柄深扫（`spikes/spike0` → `crates/core`，子进程隔离 + 预算）接进 GUI**。
-3. **Spike A/B 双基线（Win10 19045）+ Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
+3. **Spike A/B 双基线（Win10 19044/19045）+ Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
 > 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。

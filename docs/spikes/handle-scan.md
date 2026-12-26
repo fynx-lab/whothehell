@@ -1,6 +1,6 @@
 # Spike A — 句柄深扫验证报告（Phase 0）
 
-> 状态：**部分通过（已做非提权 + 提权对照；仍缺 Win10 19045 基线、5 个真实用户样本、Defender 全盘扫描）**
+> 状态：**部分通过（已做非提权 + 提权对照；仍缺 Win10 基线（19044/19045 均可）、5 个真实用户样本、Defender 全盘扫描）**
 > 日期：2026-12-26 ｜ 机器：`ZI-MSI`，Windows 11 **10.0.26300.10251**（x64）
 > 权限：先后跑了**非提权**与**提权**（UAC，`ZI-MSI\zi`）两轮；本机**无 Win10 基线**
 > 工具：`spikes/spike0`（Rust 1.96 / `x86_64-pc-windows-msvc`，零外部依赖，纯 `extern "system"` FFI）
@@ -151,7 +151,7 @@ File 类型句柄（PID>0） : 18654      已取名 : 14017
 
 - [x] **管理员对照**（2026-12-26 已做，见 §3.4；提权需 UAC 确认，用 `run-elevated-spike.ps1` + `launch-elevated.sh` 一键启动）
 - [x] **Defender 自定义扫描**（非提权，`MpCmdRun -ScanType 3` 两个 exe 均 0 检出）；**全盘扫描**仍未做
-- [ ] **Win10 19045 基线**：`File` 类型索引、`SystemExtendedHandleInformation` 行为、阻塞句柄集合都要复测。
+- [ ] **Win10 基线（19044/19045 均可，同属 19041 平台）**：`File` 类型索引、`SystemExtendedHandleInformation` 行为、阻塞句柄集合都要复测。→ 已备好一键套件 `spikes/win10-kit/`（`run-baseline.ps1` + bin + samples）。
 - [ ] **5 个真实用户样本**（≥90% 命中率）—— 需要真人，脚本替代不了。
 - [ ] 更多占用形态：**纯 Section（内存映射）**、删除挂起（delete-pending）、网络共享句柄、U 盘（F2）。
 - [ ] `find` 的“熔断”是否造成漏报：被熔断的 PID 里若恰好有真占用者会漏 —— 设计上应把“未能检查的 PID 列表”交给 UI 提示，而不是静默跳过。
