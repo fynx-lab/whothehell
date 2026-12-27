@@ -23,7 +23,7 @@
 | [`docs/spikes/audio.md`](docs/spikes/audio.md) | **Spike D 报告**（M5）：音频会话实测 —— 静音后 `GetPeakValue` **不归零**、`PID 0` 系统声音也会出声、端点/会话/麦克风枚举 |
 | [`docs/spikes/ui-bakeoff.md`](docs/spikes/ui-bakeoff.md) | **UI 栈对比**：本机实量 CPUI vs GPUI vs Slint（体积/启动/内存/是否用 GPU）+ 生态与许可对比 |
 | [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（初检 20–27 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
-| [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | **Win10 19044 基线首轮**：报告空白 → 查出动态 CRT 硬依赖（VCRUNTIME140），已改 `+crt-static`，v2 待重测 |
+| [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | **Win10 19044 基线（通过）**：v1 报告空白 → 查出动态 CRT 硬依赖（已改 `+crt-static`）；v2 全项通过，并对比 Win10/Win11 差异（`File` 索引 37 vs 42） |
 | [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | 32 条功能候选池（打分排序）+ 跨模块能力 + 命名结果 + 增长设计 |
 | [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | v1.0 原始方向草案（归档，不再维护） |
 
@@ -43,7 +43,7 @@
 
 1. ~~Spike D — 音频会话（M5“谁在发声”）~~ ✅ 非提权跑通，报告 `docs/spikes/audio.md`；待补：**多活动输出（插 HDMI/蓝牙）**、**麦克风实时占用（带麦 app）**。
 2. **UI 原型已跑通（CPUI）** ✅：`crates/ui` + `crates/core`，打开即初检（20–27 ms）、“谁在发声”+一键静音、拖放占位；见 `docs/spikes/ui-prototype.md`。**下一步：把 M1 句柄深扫（`spikes/spike0` → `crates/core`，子进程隔离 + 预算）接进 GUI**。
-3. **Spike A/B 双基线（Win10 19044/19045）+ Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）。
+3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 2026-12-27 通过（见 `docs/spikes/win10-baseline.md`）；待做：**Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）+ **5 个真实用户样本** + 非空唤醒历史。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
 > 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。

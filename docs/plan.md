@@ -253,7 +253,7 @@
    - 过关：7 个场景全部符合预期（见 02 号文档 F1 的验收表）；全表扫描期间遇阻塞句柄不挂起；Defender 全盘扫描 0 检出；非管理员/管理员结果差异符合预期。
    - 产出：`docs/spikes/handle-scan.md`（耗时分布、命中率、误报、截断行为、预算取值建议）。
 3. **Spike B — 电源四件套**（第二大风险）
-   - 过关：`GetPowerRequestList` / `SystemWakeSource` / `WakeTimerList` 的结果与 `powercfg /requests|/lastwake|/waketimers` **逐条一致**；**Win10 19045 与 Win11 26200 均通过**。
+   - 过关：`GetPowerRequestList` / `SystemWakeSource` / `WakeTimerList` 的结果与 `powercfg /requests|/lastwake|/waketimers` **逐条一致**；**Win10 1904x 与 Win11 26200 均通过**（✅ 2026-12-27：Win10 19044.3031 + Win11 26300 均已对照一致，见 `docs/spikes/win10-baseline.md`）。
    - 产出：`docs/spikes/power.md`。**若此 spike 不过 → M4 降级为"调用 powercfg 解析文本"方案或后移到 V0.2，绝不硬上。**
 4. **Spike C — GPU 归因**
    - 过关：双显卡笔记本上，浏览器刷网页时独显无活动；跑 3D 应用时正确归因到 PID；LUID→型号映射正确；采样线程不卡 UI。

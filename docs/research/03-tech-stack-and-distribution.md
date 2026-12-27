@@ -145,3 +145,11 @@
 - 但存量仍然巨大，且**未公开 API（`NtPowerInformation` 信息类、句柄结构）在 Win10/Win11 上行为不同**是最大的技术不确定点。
 - 建议基线：**Windows 10 19045（22H2）+ Windows 11 22H2 及以上**；所有 Phase 0 spike 必须在 **Win10 19045 与 Win11 26200 各跑一遍**。不支持 Win7/8（UCRT、Core Audio 会话、GPU Engine 计数器都不成立）。
 - 明确不追 ARM64 V0.1（可列 V0.2），但架构上别把 x64 写死。
+
+### 5.1 构建硬约束（2026-12-27 实测追加）
+
+- **所有 release 构建必须 `+crt-static`**（`.cargo/config.toml`：`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`）。
+  原因：Rust MSVC 默认动态 CRT → 产物硬依赖 `VCRUNTIME140.dll` + `api-ms-win-crt-*.dll`，在**没装 VC++ 运行库的干净 Win10**（如 IoT LTSC 2021）上加载阶段直接失败（`STATUS_DLL_NOT_FOUND`，PowerShell 下静默无输出）—— 2026-12-27 Win10 基线首轮报告全部空白就是它。
+- **CI 门禁（待建）**：对每个 release exe 跑 `dumpbin /dependents`，不允许出现 `VCRUNTIME140*.dll` / `api-ms-win-crt-*.dll`（只允许 inbox DLL）。
+- **双基线已实测**：Win10 **19044.3031**（IoT LTSC 2021）与 Win11 **26300** 均通过 Spike A/B/D；未公开 API 无跨版本差异，但 `File` 类型索引不同（**Win10=37 / Win11=42**，已按运行时解析处理）。详见 `../spikes/win10-baseline.md`。
+- 基线口径：**Win10 1904x（19044/19045 同属 19041 平台，任一即可）+ Win11 26xxx**。
