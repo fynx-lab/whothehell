@@ -15,4 +15,5 @@ pub mod handles;
 pub mod ports;
 pub mod power;
 pub mod probe;
+pub mod usb;
 pub mod process;

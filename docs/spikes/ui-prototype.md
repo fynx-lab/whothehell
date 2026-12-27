@@ -235,7 +235,50 @@ PowerShell 那个上下文把它启用了，我们直接 ShellExecuteW 的没有
 
 ---
 
-## 11. 其它 UI 改动
+## 11. M2「U 盘 / 移动盘为何拔不出」（第一步：盘符→卷→谁占着这个卷）2026-12-27
+
+![U 盘卡片](img/ui-usb.png)
+
+`crates/core/src/usb.rs` + `handles::find_holders_on_volume()`：
+
+- `usb::volumes()`：枚举 C:–Z: → `GetDriveTypeW`（REMOVABLE/FIXED/REMOTE/CDROM…）、`QueryDosDeviceW`→卷设备路径、
+  `GetVolumeInformationW`→卷标/文件系统/**卷序列号**；
+- `handles::find_holders_on_volume(serial)`：把句柄深扫的匹配条件从「FileId 精确等于目标」换成
+  「FileIdInfo.VolumeSerialNumber == 该卷序列号」→ 列出**句柄落在这个卷上的所有进程/路径**
+  （为此把深扫循环抽成了公共 `scan_into(rep, start, progress, matched)`，FileId 与卷两种匹配共用）；
+- 子进程 worker `--scan-worker` 支持 `vol:<serial>` 前缀（同样有进度/取消/超时）；
+- UI 卡片「U 盘 / 移动盘为何拔不出」：显示可移动卷列表 + 「刷新卷列表」+ 每个卷一个「查占用者」
+  （结果出现在「谁占着这个文件」卡片，目标显示 `vol:<序列号>`）；没插 U 盘时如实写「没有检测到可移动磁盘」；
+- CLI：`whodunit --volumes`、`whodunit --usb-scan <盘符>`。
+
+### 实测（Win11，无 U 盘插入）
+
+```
+whodunit --volumes
+C:  FIXED     NTFS   系统   serial=0xd4f1a767  \Device\HarddiskVolume6
+D:  FIXED     NTFS   Work   serial=0xfab609f9  \Device\HarddiskVolume2
+E:  FIXED     NTFS   Data   serial=0xacbf7b90  \Device\HarddiskVolume3
+Z:  REMOTE    NTFS   Nas    serial=0x39241406  \Device\Mup\DfsClient;…\192.168.31.111\Nas
+
+whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
+卷 D: · FIXED · NTFS · serial=0xfab609f9 · \Device\HarddiskVolume2 · removable=false
+占用者: herdr-app.exe 0x728 0x100081 \Device\HarddiskVolume2\Side\app-moe\.git
+         herdr-app.exe 0x77c …\Side\OpenMontage\.git   pwsh.exe …   arke.exe …（多条）
+```
+
+→ 机制通了（卷枚举 + 卷级句柄匹配 + 映射到具体路径）。**真 U 盘上的验证仍未做（需要插 U 盘）。**
+
+### 还没做（M2 剩余）
+
+- **安全弹出**：`CM_Request_Device_Eject`（SetupAPI/CfgMgr32 拿 devnode）未接；`FSCTL_LOCK/DISMOUNT_VOLUME` 强卸（V0.2，默认关）也未接。
+- **快速删除策略判定**（Win10 1809+ 可移动盘默认快速删除 → 此时本不需安全弹出，应在结果里说明）未接。
+- **explorer.exe 的处置建议**（关窗口/关预览/重启 explorer，**不能建议杀 explorer**）只写在文档里，UI 还没做针对性文案。
+- 卷级扫描目前不区分“目录句柄/工作目录/文件写锁”，全部平铺；按典型元凶分组待做。
+- 真 U 盘 / USB 硬盘（可能被认成 FIXED）未验。
+
+---
+
+## 12. 其它 UI 改动
 
 - 整页包了 `ui.scroll().w_fill().h_fill()`：四张卡片总高度超过窗口时可滚动（**注意**：CPUI 的 `ui.scroll()` 不写 `.w_fill().h_fill()` 会塔缩成一片空白 —— 踩过一次）。
 - 命令行位置参数修正：`--port 18083` 的 `18083` 不再被当成「初始扫描目标」（早期会把 18083 当路径去扫，报 GetLastError=2）。

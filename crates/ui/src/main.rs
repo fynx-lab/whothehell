@@ -25,6 +25,7 @@ use whodunit_core::handles::{self, FindReport};
 use whodunit_core::ports::{self, PortEntry};
 use whodunit_core::elevate;
 use whodunit_core::power::{self, PowerReport};
+use whodunit_core::usb;
 use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
@@ -69,6 +70,9 @@ struct Whodunit {
     port_report: Option<(u16, Vec<PortEntry>)>,
     initial_port: Option<u16>,
 
+    // ---- M2 U 盘 ----
+    volumes: Vec<usb::Volume>,
+
     // ---- M4 电源 ----
     power: Option<PowerReport>,
     power_rx: Option<Receiver<PowerReport>>,
@@ -108,6 +112,7 @@ impl Default for Whodunit {
             port_input: String::new(),
             port_report: None,
             initial_port: None,
+            volumes: Vec::new(),
             power: None,
             power_rx: None,
             power_started: false,
@@ -265,6 +270,11 @@ impl App for Whodunit {
             self.rx = Some(rx);
         }
 
+        // ---- 2a) M2 卷枚举（盘符/可移动/卷序列号，几毫秒）----
+        if self.volumes.is_empty() {
+            self.volumes = usb::volumes();
+        }
+
         // ---- 2b) M4 电源报告：后台查一次（powercfg 子进程 ~0.2 s，不进初检）----
         if !self.power_started {
             self.power_started = true;
@@ -326,9 +336,12 @@ impl App for Whodunit {
         let mut cancel_scan_clicked = false;
         let mut want_port: Option<u16> = None;
         let mut want_elev_scan = false;
+        let mut want_vol_refresh = false;
+        let mut want_usb_scan: Option<u32> = None;
         let mut want_elev_power = false;
         let port_report = self.port_report.clone();
         let power_rep = self.power.clone();
+        let volumes_snapshot = self.volumes.clone();
         let elevated_now = self.elevated;
         let elevate_pending = self.elevate_pending.clone();
         let elevate_error = self.elevate_error.clone();
@@ -549,6 +562,37 @@ impl App for Whodunit {
                 }
             });
 
+            // 卡片 3b：U 盘 / 移动盘为何拔不出（M2 · 目前只做“谁占着这个卷”）
+            ui.card().children(|ui| {
+                ui.heading("U 盘 / 移动盘为何拔不出");
+                ui.text("盘符 → 卷（QueryDosDevice + 卷序列号）→ 扫「句柄落在这个卷上」的进程。自动弹出（CM_Request_Device_Eject）与快速删除策略判定还没接。")
+                    .text_sm()
+                    .muted();
+                let removable: Vec<&usb::Volume> = volumes_snapshot.iter().filter(|v| v.removable).collect();
+                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                    ui.text(format!("检测到 {} 个卷（其中可移动 {} 个）", volumes_snapshot.len(), removable.len())).text_sm();
+                    if ui.button("刷新卷列表").clicked() {
+                        want_vol_refresh = true;
+                    }
+                });
+                if removable.is_empty() {
+                    ui.text("没有检测到可移动磁盘（插一个 U 盘后点「刷新卷列表」）。").text_sm().muted();
+                    for v in volumes_snapshot.iter().filter(|v| v.drive_type == "REMOTE") {
+                        ui.text(format!("（网络盘 {} {} {} — 不在本模块范围）", v.drive, v.file_system, v.device_path)).text_sm().muted();
+                    }
+                } else {
+                    for v in removable {
+                        ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                            ui.text(format!("{}  {}  {}  卷序列号 {:#010x}  {}", v.drive, v.label, v.file_system, v.serial, v.device_path)).mono();
+                            if ui.button("查占用者").clicked() {
+                                want_usb_scan = Some(v.serial);
+                            }
+                        });
+                    }
+                    ui.text("「查占用者」的结果会出现在上面「谁占着这个文件 / 文件夹」卡片里（目标显示为 vol:序列号）。").text_sm().muted();
+                }
+            });
+
             // 卡片 4：谁阻止了睡眠 / 谁唤醒了它（M4）
             ui.card().children(|ui| {
                 ui.heading("谁阻止了睡眠 / 谁唤醒了它");
@@ -647,6 +691,15 @@ impl App for Whodunit {
         }
         if let Some(p) = want_port {
             self.port_report = Some((p, ports::port_holders(p, None)));
+            ui.request_repaint();
+        }
+        if want_vol_refresh {
+            self.volumes = usb::volumes();
+            ui.request_repaint();
+        }
+        if let Some(serial) = want_usb_scan {
+            let waker = ui.waker();
+            self.start_scan(format!("vol:{serial}"), waker);
             ui.request_repaint();
         }
         if want_elev_scan {
@@ -833,6 +886,33 @@ fn main() -> Result<(), cpui::Error> {
         Some("--scan-worker") => {
             if let Some(p) = args.get(1) {
                 handles::run_scan_worker(p);
+            }
+            return Ok(());
+        }
+        Some("--volumes") => {
+            for v in usb::volumes() {
+                println!(
+                    "{}  {:<9} {:<6} {:<8} serial={:#010x}  {}  {}",
+                    v.drive, v.drive_type, v.file_system, v.label, v.serial, v.device_path, if v.removable { "<== 可移动" } else { "" }
+                );
+            }
+            return Ok(());
+        }
+        Some("--usb-scan") => {
+            if let Some(d) = args.get(1) {
+                match usb::volume_by_drive(d) {
+                    None => println!("找不到盘符 {d} 对应的卷"),
+                    Some(v) => {
+                        println!(
+                            "卷 {} · {} · {} · serial={:#010x} · {} · removable={}",
+                            v.drive, v.drive_type, v.file_system, v.serial, v.device_path, v.removable
+                        );
+                        let rep = handles::find_holders_on_volume(v.serial, &mut |_, _| {});
+                        print_report(&rep);
+                    }
+                }
+            } else {
+                eprintln!("用法：whodunit --usb-scan <盘符，如 E 或 E:>");
             }
             return Ok(());
         }

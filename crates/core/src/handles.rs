@@ -461,10 +461,32 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
     };
     rep.file_id = format!("vol={:#x} id={}", tid.VolumeSerialNumber, hex(&tid.FileId));
 
+    scan_into(&mut rep, &start, progress, |id| id == Some(tid));
+    rep
+}
+
+/// 卷级扫描（M2 U 盘用）：找出「句柄落在该卷上」的所有持有者。
+///  =  返回的卷序列号（=  的低 32 位）。
+pub fn find_holders_on_volume(volume_serial: u32, progress: &mut dyn FnMut(usize, usize)) -> FindReport {
+    let start = Instant::now();
+    let mut rep = FindReport { target: format!("vol:{volume_serial}"), ..Default::default() };
+    scan_into(&mut rep, &start, progress, |id| {
+        id.map(|i| i.VolumeSerialNumber as u32 == volume_serial).unwrap_or(false)
+    });
+    rep
+}
+
+/// 句柄表深扫的公共内核： 决定一个候选句柄是否算命中（FileId 精确匹配 / 卷序列号匹配）。
+fn scan_into(
+    rep: &mut FindReport,
+    start: &Instant,
+    progress: &mut dyn FnMut(usize, usize),
+    matched: impl Fn(Option<FileIdInfoData>) -> bool,
+) {
     let Some(file_idx) = file_type_index() else {
         rep.error = Some("拿不到 File 类型索引（ObjectTypesInformation 解析失败）".into());
         rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        return rep;
+        return;
     };
     let entries = enumerate_handles();
     let names = crate::process::names();
@@ -473,7 +495,7 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
     let mut q = Probe::new();
     let mut pid_timeouts: HashMap<u32, u32> = HashMap::new();
     let mut skip_pids: HashSet<u32> = HashSet::new();
-    let mut name_cache_q = Probe::new(); // 取名用单独探测（不影响 find 的超时判定）
+    let mut name_cache_q = Probe::new();
 
     let total = entries.len();
     let mut seen = 0usize;
@@ -524,8 +546,7 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
                 continue;
             }
         };
-        // 命中：用同一 FileId 精确比对（不做字符串比路径）
-        if id == Some(tid) {
+        if matched(id) {
             let obj = match name_cache_q.probe(dup, WANT_NAME, PER_PROBE_TIMEOUT) {
                 Some(x) => x.name.unwrap_or_else(|| "<无名>".into()),
                 None => "<取名超时>".into(),
@@ -543,7 +564,6 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
     rep.circuit_pids = skip_pids.len();
     rep.timeout_samples.truncate(10);
     rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    rep
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -733,10 +753,19 @@ pub fn run_scan_worker(path: &str) {
     use std::io::Write;
     let out = std::io::stdout();
     let mut w = out.lock();
-    let rep = find_holders_progress(path, &mut |done, total| {
-        let _ = writeln!(w, "PROGRESS {done} {total}");
-        let _ = w.flush();
-    });
+    // "vol:<serial>" → 卷级扫描（M2 U 盘）；否则按路径找占用者
+    let rep = if let Some(rest) = path.strip_prefix("vol:") {
+        let serial: u32 = rest.trim().parse().unwrap_or(0);
+        find_holders_on_volume(serial, &mut |done, total| {
+            let _ = writeln!(w, "PROGRESS {done} {total}");
+            let _ = w.flush();
+        })
+    } else {
+        find_holders_progress(path, &mut |done, total| {
+            let _ = writeln!(w, "PROGRESS {done} {total}");
+            let _ = w.flush();
+        })
+    };
     let _ = writeln!(w, "TARGET	{}", rep.target);
     let _ = writeln!(w, "FILEID	{}", rep.file_id);
     if let Some(e) = &rep.error {
