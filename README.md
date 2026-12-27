@@ -42,7 +42,7 @@
 ## 现阶段最该做的三件事
 
 1. ~~Spike D — 音频会话（M5“谁在发声”）~~ ✅ 非提权跑通，报告 `docs/spikes/audio.md`；待补：**多活动输出（插 HDMI/蓝牙）**、**麦克风实时占用（带麦 app）**。
-2. **UI 原型已跑通（CPUI）** ✅：`crates/ui` + `crates/core`，打开即初检（20–27 ms）、“谁在发声”+一键静音、拖放占位；见 `docs/spikes/ui-prototype.md`。**下一步：把 M1 句柄深扫（`spikes/spike0` → `crates/core`，子进程隔离 + 预算）接进 GUI**。
+2. **UI 原型已跑通（CPUI）** ✅：`crates/ui` + `crates/core`，打开即初检（20–27 ms）、“谁在发声”+一键静音；**M1 句柄深扫已接入**（拖入/粘路径/`--scan` → 后台线程 4.2 s，占用者表 + 熔断/权限不足的诚实提示），见 `docs/spikes/ui-prototype.md` §5。**下一步：深扫改子进程隔离（plan D5）+ 进度/取消，再接 M4 电源 / M3 端口**。
 3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 2026-12-27 通过（见 `docs/spikes/win10-baseline.md`）；待做：**Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）+ **5 个真实用户样本** + 非空唤醒历史。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。

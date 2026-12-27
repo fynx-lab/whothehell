@@ -1,0 +1,553 @@
+//! M1 — 「谁占着这个文件 / 文件夹」：句柄表深扫（通道 B）。
+//!
+//! 从 `spikes/spike0/src/bin/handlescan.rs` 移植（那套逻辑已在 Win11 26300 与 Win10 19044 双基线验证，
+//! 见 docs/spikes/handle-scan.md 与 docs/spikes/win10-baseline.md）。要点：
+//! - 只查 `ObjectTypeIndex == File` 的句柄（索引**运行时解析**：Win11=42、Win10=37）；
+//! - 身份匹配用 `(卷序列号 + FileId)`，**不做字符串比路径**；
+//! - 可能阻塞的调用（`GetFileInformationByHandleEx(FileIdInfo)`、`NtQueryObject(ObjectName)`）都在
+//!   独立工作线程里跑，主线程 `recv_timeout(50 ms)`，超时 `TerminateThread` 后重建线程；
+//! - **按 PID 熔断**：同一 PID 超时 1 次就跳过它剩下的句柄（单个进程可有上百个阻塞句柄）；
+//! - `GrantedAccess` 黑名单只在“取名优化”里用，**不能**用于 find 必经路径（会漏报，实测 0x12019F 是写锁掩码）；
+//! - 非管理员打不开的进程句柄如实计数（`open_failed`），UI 要提示“结果可能不全”。
+//!
+//! ⚠️ 生产隔离：plan D5 要求深扫走**子进程**隔离；当前原型先把验证过的实现放进 core 的阻塞函数，
+//! UI 在后台线程调用（可取消/子进程隔离留到 Phase 1 接入）。
+
+#![allow(non_snake_case)]
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[allow(dead_code)] // 只给  类“纯优化”场景用，find 的必经路径不能用（会漏报）
+const BAD_ACCESS: [u32; 3] = [0x0012_019F, 0x0012_0189, 0x001A_019F];
+const PER_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+const MAX_PID_TIMEOUTS: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// FFI
+// ---------------------------------------------------------------------------
+
+type HANDLE = *mut c_void;
+type BOOL = i32;
+type DWORD = u32;
+type ULONG = u32;
+type NTSTATUS = i32;
+type PWSTR = *mut u16;
+type LPCWSTR = *const u16;
+
+const STATUS_SUCCESS: NTSTATUS = 0;
+const STATUS_INFO_LENGTH_MISMATCH: NTSTATUS = 0xC000_0004_u32 as i32;
+const STATUS_BUFFER_OVERFLOW: NTSTATUS = 0x8000_0005_u32 as i32;
+const PROCESS_DUP_HANDLE: DWORD = 0x0040;
+const DUPLICATE_SAME_ACCESS: DWORD = 0x0000_0002;
+const FILE_READ_ATTRIBUTES: DWORD = 0x0080;
+const FILE_SHARE_ALL: DWORD = 0x0000_0007;
+const OPEN_EXISTING: DWORD = 3;
+const FILE_FLAG_BACKUP_SEMANTICS: DWORD = 0x0200_0000;
+const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+const FILE_ID_INFO_CLASS: i32 = 18;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UnicodeString {
+    Length: u16,
+    MaximumLength: u16,
+    Buffer: PWSTR,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct HandleEntryEx {
+    Object: usize,
+    UniqueProcessId: usize,
+    HandleValue: usize,
+    GrantedAccess: ULONG,
+    CreatorBackTraceIndex: u16,
+    ObjectTypeIndex: u16,
+    HandleAttributes: ULONG,
+    Reserved: ULONG,
+}
+
+#[repr(C)]
+struct HandleInfoEx {
+    NumberOfHandles: usize,
+    Reserved: usize,
+    Handles: [HandleEntryEx; 1],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct FileIdInfoData {
+    VolumeSerialNumber: u64,
+    FileId: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ObjectTypeInformation {
+    TypeName: UnicodeString,
+    TotalNumberOfObjects: ULONG,
+    TotalNumberOfHandles: ULONG,
+    TotalPagedPoolUsage: ULONG,
+    TotalNonPagedPoolUsage: ULONG,
+    TotalNamePoolUsage: ULONG,
+    TotalHandleTableUsage: ULONG,
+    HighWaterNumberOfObjects: ULONG,
+    HighWaterNumberOfHandles: ULONG,
+    HighWaterPagedPoolUsage: ULONG,
+    HighWaterNonPagedPoolUsage: ULONG,
+    HighWaterNamePoolUsage: ULONG,
+    HighWaterHandleTableUsage: ULONG,
+    InvalidAttributes: ULONG,
+    GenericMapping: [ULONG; 4],
+    ValidAccessMask: ULONG,
+    SecurityRequired: u8,
+    MaintainHandleCount: u8,
+    TypeIndex: u8,
+    ReservedByte: u8,
+    PoolType: ULONG,
+    DefaultPagedPoolCharge: ULONG,
+    DefaultNonPagedPoolCharge: ULONG,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CloseHandle(h: HANDLE) -> BOOL;
+    fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    fn GetCurrentProcess() -> HANDLE;
+    fn DuplicateHandle(
+        src_process: HANDLE,
+        src_handle: HANDLE,
+        dst_process: HANDLE,
+        dst_handle: *mut HANDLE,
+        access: DWORD,
+        inherit: BOOL,
+        options: DWORD,
+    ) -> BOOL;
+    fn TerminateThread(thread: HANDLE, exit_code: DWORD) -> BOOL;
+    fn CreateFileW(
+        name: LPCWSTR,
+        access: DWORD,
+        share: DWORD,
+        security: *mut c_void,
+        disposition: DWORD,
+        flags: DWORD,
+        template: HANDLE,
+    ) -> HANDLE;
+    fn GetFileInformationByHandleEx(file: HANDLE, class: i32, info: *mut c_void, size: DWORD) -> BOOL;
+    fn LoadLibraryW(name: LPCWSTR) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+}
+
+type NtQuerySystemInformationFn = unsafe extern "system" fn(ULONG, *mut c_void, ULONG, *mut ULONG) -> NTSTATUS;
+type NtQueryObjectFn = unsafe extern "system" fn(HANDLE, ULONG, *mut c_void, ULONG, *mut ULONG) -> NTSTATUS;
+
+fn load_proc(dll: &str, func: &str) -> Option<*mut c_void> {
+    let mut dll_w: Vec<u16> = dll.encode_utf16().collect();
+    dll_w.push(0);
+    let module = unsafe { LoadLibraryW(dll_w.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let name = format!("{func}\0");
+    let p = unsafe { GetProcAddress(module, name.as_ptr()) };
+    if p.is_null() { None } else { Some(p) }
+}
+
+fn nqsi() -> Option<NtQuerySystemInformationFn> {
+    load_proc("ntdll.dll", "NtQuerySystemInformation").map(|p| unsafe { std::mem::transmute(p) })
+}
+
+fn nqo() -> Option<NtQueryObjectFn> {
+    load_proc("ntdll.dll", "NtQueryObject").map(|p| unsafe { std::mem::transmute(p) })
+}
+
+// ---------------------------------------------------------------------------
+// 公开类型
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Holder {
+    pub pid: u32,
+    pub process: String,
+    pub handle: usize,
+    pub access: u32,
+    pub object_name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FindReport {
+    pub target: String,
+    pub file_id: String,
+    pub holders: Vec<Holder>,
+    pub candidates: usize,
+    pub dup_failed: usize,
+    pub open_failed: usize,
+    pub timeouts: usize,
+    pub circuit_pids: usize,
+    pub circuit_skipped: usize,
+    /// 被熔断（跳过）的 PID 与它触发超时的样本，UI 要如实提示「这些进程的句柄没查完」
+    pub timeout_samples: Vec<(u32, String, usize, u32)>,
+    pub elapsed_ms: f64,
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// 句柄表枚举 / 类型索引映射
+// ---------------------------------------------------------------------------
+
+fn enumerate_handles() -> Vec<HandleEntryEx> {
+    let Some(f) = nqsi() else { return Vec::new() };
+    let mut size: usize = 4 << 20;
+    for _ in 0..8 {
+        let mut buf: Vec<u8> = vec![0u8; size];
+        let mut ret: ULONG = 0;
+        let st = unsafe { f(64, buf.as_mut_ptr() as *mut c_void, size as ULONG, &mut ret) };
+        if st == STATUS_INFO_LENGTH_MISMATCH || st == STATUS_BUFFER_OVERFLOW {
+            size = (ret as usize).max(size * 2);
+            continue;
+        }
+        if st != STATUS_SUCCESS {
+            return Vec::new();
+        }
+        let hdr = buf.as_ptr() as *const HandleInfoEx;
+        let count = unsafe { (*hdr).NumberOfHandles };
+        let ptr = unsafe { (*hdr).Handles.as_ptr() };
+        return unsafe { std::slice::from_raw_parts(ptr, count) }.to_vec();
+    }
+    Vec::new()
+}
+
+/// ObjectTypeIndex → 类型名（`NtQueryObject(ObjectTypesInformation=3)`）
+fn object_type_map() -> HashMap<u16, String> {
+    let Some(f) = nqo() else { return HashMap::new() };
+    let mut size: usize = 256 << 10;
+    for _ in 0..6 {
+        let mut buf: Vec<u8> = vec![0u8; size];
+        let mut ret: ULONG = 0;
+        let st = unsafe { f(std::ptr::null_mut(), 3, buf.as_mut_ptr() as *mut c_void, size as ULONG, &mut ret) };
+        if st == STATUS_INFO_LENGTH_MISMATCH || st == STATUS_BUFFER_OVERFLOW {
+            size = (ret as usize).max(size * 2);
+            continue;
+        }
+        if st != STATUS_SUCCESS {
+            return HashMap::new();
+        }
+        let mut map = HashMap::new();
+        let n = unsafe { *(buf.as_ptr() as *const ULONG) } as usize;
+        let mut off = 8usize;
+        for _ in 0..n {
+            if off + 104 > buf.len() {
+                break;
+            }
+            let info = unsafe { *(buf.as_ptr().add(off) as *const ObjectTypeInformation) };
+            let name = if info.TypeName.Buffer.is_null() || info.TypeName.Length == 0 {
+                String::new()
+            } else {
+                let s = unsafe { std::slice::from_raw_parts(info.TypeName.Buffer, (info.TypeName.Length / 2) as usize) };
+                String::from_utf16_lossy(s)
+            };
+            map.insert(info.TypeIndex as u16, name);
+            let stride = 104 + ((info.TypeName.MaximumLength as usize + 7) & !7);
+            off += stride;
+        }
+        return map;
+    }
+    HashMap::new()
+}
+
+fn file_type_index() -> Option<u16> {
+    object_type_map().into_iter().find(|(_, v)| v == "File").map(|(k, _)| k)
+}
+
+// ---------------------------------------------------------------------------
+// 可超时的工作线程（FileId 探测 / 取名）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct SendHandle(HANDLE);
+unsafe impl Send for SendHandle {}
+
+#[derive(Clone, Default)]
+struct ProbeResult {
+    id: Option<FileIdInfoData>,
+    name: Option<String>,
+}
+const WANT_NAME: u8 = 1;
+const WANT_FILEID: u8 = 2;
+
+struct Probe {
+    jobs: Option<mpsc::SyncSender<(SendHandle, u8)>>,
+    results: Option<mpsc::Receiver<ProbeResult>>,
+    raw_thread: Option<HANDLE>,
+}
+
+impl Probe {
+    fn new() -> Self {
+        let mut q = Probe { jobs: None, results: None, raw_thread: None };
+        q.spawn_worker();
+        q
+    }
+
+    fn spawn_worker(&mut self) {
+        let (job_tx, job_rx) = mpsc::sync_channel::<(SendHandle, u8)>(0);
+        let (res_tx, res_rx) = mpsc::channel::<ProbeResult>();
+        let jh = std::thread::Builder::new()
+            .name("whodunit-handle-probe".into())
+            .spawn(move || {
+                while let Ok((SendHandle(h), flags)) = job_rx.recv() {
+                    let mut res = ProbeResult::default();
+                    if flags & WANT_FILEID != 0 {
+                        res.id = file_id_of_handle(h);
+                    }
+                    if flags & WANT_NAME != 0 {
+                        res.name = query_object_name(h);
+                    }
+                    if res_tx.send(res).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn probe worker");
+        use std::os::windows::io::AsRawHandle;
+        self.raw_thread = Some(jh.as_raw_handle() as HANDLE);
+        std::mem::forget(jh);
+        self.jobs = Some(job_tx);
+        self.results = Some(res_rx);
+    }
+
+    /// None = 超时（工作线程已被杀并重建）
+    fn probe(&mut self, h: HANDLE, flags: u8, timeout: Duration) -> Option<ProbeResult> {
+        let tx = match &self.jobs {
+            Some(tx) => tx,
+            None => return Some(ProbeResult::default()),
+        };
+        if tx.send((SendHandle(h), flags)).is_err() {
+            return Some(ProbeResult::default());
+        }
+        let rx = self.results.as_ref().unwrap();
+        match rx.recv_timeout(timeout) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                if let Some(t) = self.raw_thread.take() {
+                    unsafe { TerminateThread(t, 1) };
+                }
+                self.jobs = None;
+                self.results = None;
+                self.spawn_worker();
+                None
+            }
+        }
+    }
+}
+
+fn query_object_name(h: HANDLE) -> Option<String> {
+    let f = nqo()?;
+    let mut buf: Vec<u8> = vec![0u8; 64 << 10];
+    let mut ret: ULONG = 0;
+    let st = unsafe { f(h, 1, buf.as_mut_ptr() as *mut c_void, buf.len() as ULONG, &mut ret) };
+    if st != STATUS_SUCCESS {
+        return None;
+    }
+    let us = unsafe { *(buf.as_ptr() as *const UnicodeString) };
+    if us.Buffer.is_null() || us.Length == 0 {
+        return None;
+    }
+    let s = unsafe { std::slice::from_raw_parts(us.Buffer, (us.Length / 2) as usize) };
+    Some(String::from_utf16_lossy(s))
+}
+
+fn file_id_of_handle(h: HANDLE) -> Option<FileIdInfoData> {
+    let mut info = FileIdInfoData::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(h, FILE_ID_INFO_CLASS, &mut info as *mut _ as *mut c_void, std::mem::size_of::<FileIdInfoData>() as DWORD)
+    };
+    if ok == 0 || (info.VolumeSerialNumber == 0 && info.FileId == [0u8; 16]) {
+        None
+    } else {
+        Some(info)
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
+}
+
+/// 目标路径 → FileId（目录用 FILE_FLAG_BACKUP_SEMANTICS 打开）
+fn target_file_id(path: &str) -> Result<FileIdInfoData, String> {
+    let w = wide(path);
+    let h = unsafe {
+        CreateFileW(w.as_ptr(), FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, std::ptr::null_mut(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut())
+    };
+    if h == INVALID_HANDLE_VALUE || h.is_null() {
+        return Err(format!("打不开目标（GetLastError={}）——路径不存在或没有读属性权限", std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+    }
+    let id = file_id_of_handle(h);
+    unsafe { CloseHandle(h) };
+    id.ok_or_else(|| "取 FileId 失败".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 进程句柄缓存
+// ---------------------------------------------------------------------------
+
+struct ProcHandles {
+    cache: HashMap<u32, Option<HANDLE>>,
+}
+impl ProcHandles {
+    fn new() -> Self {
+        ProcHandles { cache: HashMap::new() }
+    }
+    fn open(&mut self, pid: u32) -> Option<HANDLE> {
+        if let Some(v) = self.cache.get(&pid) {
+            return *v;
+        }
+        let h = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+        let opt = if h.is_null() { None } else { Some(h) };
+        self.cache.insert(pid, opt);
+        opt
+    }
+    fn dup(&mut self, pid: u32, handle: usize) -> Option<HANDLE> {
+        let ph = self.open(pid)?;
+        let mut out: HANDLE = std::ptr::null_mut();
+        let ok = unsafe { DuplicateHandle(ph, handle as HANDLE, GetCurrentProcess(), &mut out, 0, 0, DUPLICATE_SAME_ACCESS) };
+        if ok == 0 || out.is_null() { None } else { Some(out) }
+    }
+}
+impl Drop for ProcHandles {
+    fn drop(&mut self) {
+        for (_, h) in self.cache.iter() {
+            if let Some(h) = h {
+                unsafe { CloseHandle(*h) };
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// find_holders —— 主入口（阻塞；UI 在后台线程调用）
+// ---------------------------------------------------------------------------
+
+/// 找出「谁占着这个文件 / 文件夹」。返回的报告自带统计（含“结果可能不全”的依据）。
+pub fn find_holders(target: &str) -> FindReport {
+    let start = Instant::now();
+    let mut rep = FindReport { target: target.to_string(), ..Default::default() };
+
+    // 归一化 + 取 FileId
+    let canon = std::fs::canonicalize(target)
+        .map(|x| x.to_string_lossy().trim_start_matches("\\\\?\\").to_string())
+        .unwrap_or_else(|_| target.to_string());
+    rep.target = canon.clone();
+    let tid = match target_file_id(&canon) {
+        Ok(id) => id,
+        Err(e) => {
+            rep.error = Some(e);
+            rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            return rep;
+        }
+    };
+    rep.file_id = format!("vol={:#x} id={}", tid.VolumeSerialNumber, hex(&tid.FileId));
+
+    let Some(file_idx) = file_type_index() else {
+        rep.error = Some("拿不到 File 类型索引（ObjectTypesInformation 解析失败）".into());
+        rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return rep;
+    };
+    let entries = enumerate_handles();
+    let names = crate::process::names();
+
+    let mut procs = ProcHandles::new();
+    let mut q = Probe::new();
+    let mut pid_timeouts: HashMap<u32, u32> = HashMap::new();
+    let mut skip_pids: HashSet<u32> = HashSet::new();
+    let mut name_cache_q = Probe::new(); // 取名用单独探测（不影响 find 的超时判定）
+
+    for e in &entries {
+        if e.ObjectTypeIndex != file_idx {
+            continue;
+        }
+        let pid = e.UniqueProcessId as u32;
+        if pid == 0 {
+            continue;
+        }
+        if skip_pids.contains(&pid) {
+            rep.circuit_skipped += 1;
+            continue;
+        }
+        rep.candidates += 1;
+        let dup = match procs.dup(pid, e.HandleValue) {
+            Some(h) => h,
+            None => {
+                if procs.open(pid).is_none() {
+                    rep.open_failed += 1;
+                } else {
+                    rep.dup_failed += 1;
+                }
+                continue;
+            }
+        };
+        let r = q.probe(dup, WANT_FILEID, PER_PROBE_TIMEOUT);
+        let id = match &r {
+            Some(x) => x.id,
+            None => {
+                rep.timeouts += 1;
+                rep.timeout_samples.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into()), e.HandleValue, e.GrantedAccess));
+                let c = pid_timeouts.entry(pid).or_insert(0);
+                *c += 1;
+                if *c >= MAX_PID_TIMEOUTS {
+                    skip_pids.insert(pid);
+                }
+                unsafe { CloseHandle(dup) };
+                continue;
+            }
+        };
+        // 命中：用同一 FileId 精确比对（不做字符串比路径）
+        if id == Some(tid) {
+            let obj = match name_cache_q.probe(dup, WANT_NAME, PER_PROBE_TIMEOUT) {
+                Some(x) => x.name.unwrap_or_else(|| "<无名>".into()),
+                None => "<取名超时>".into(),
+            };
+            rep.holders.push(Holder {
+                pid,
+                process: names.get(&pid).cloned().unwrap_or_else(|| "?".into()),
+                handle: e.HandleValue,
+                access: e.GrantedAccess,
+                object_name: obj,
+            });
+        }
+        unsafe { CloseHandle(dup) };
+    }
+    rep.circuit_pids = skip_pids.len();
+    rep.timeout_samples.truncate(10);
+    rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    rep
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 诊断用：类型索引表（`handlescan types` 的核心数据）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct TypeIndexInfo {
+    pub types: usize,
+    pub file_index: Option<u16>,
+    pub handles_total: usize,
+}
+
+pub fn type_index_info() -> TypeIndexInfo {
+    let map = object_type_map();
+    let entries = enumerate_handles();
+    TypeIndexInfo {
+        types: map.len(),
+        file_index: map.into_iter().find(|(_, v)| v == "File").map(|(k, _)| k),
+        handles_total: entries.len(),
+    }
+}

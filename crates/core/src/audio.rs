@@ -15,7 +15,6 @@ use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
-use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
 /// 每个线程第一次用 COM 前调一次（幂等；失败一般只是已初始化）
 pub fn com_init() {

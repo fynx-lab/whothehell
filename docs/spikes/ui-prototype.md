@@ -53,3 +53,43 @@ powershell -NoProfile -ExecutionPolicy Bypass -File spikes\samples\run-ui-protot
 # 或直接跑
 target\release\whodunit.exe
 ```
+
+---
+
+## 5. M1「谁占着这个文件 / 文件夹」已接入（2026-12-27）
+
+![M1 结果截图](img/ui-prototype-m1.png)
+
+`spikes/spike0/src/bin/handlescan.rs` 的验证过的逻辑已移植到 `crates/core/src/handles.rs`（`find_holders(path)`），并接进 GUI：
+
+- **入口**：把文件/文件夹**拖进窗口**；或在卡片里的输入框粘路径 → 点「分析」；启动时可以 `whodunit.exe <path>` 直接自动扫。
+- **后台线程跑深扫**（不卡 UI）：扫描中显示「正在深扫 …（已等 x.x s）」，完成后 `Waker` 唤醒重绘。
+- **结果卡片**：目标路径 + FileId；占用者表（PID / 进程 / 句柄 / 访问掩码 / `\Device\…` 对象名）；统计行（候选 / 命中 / 打不开的进程 / 复制失败 / 超时 / 熔断 PID / 跳过句柄 / 耗时）。
+- **两条诚实提示**（自动根据统计出现）：
+  - `open_failed > 0` → 「结果可能不全：有句柄属于当前权限打不开的进程 —— 以管理员重跑可看到更多」
+  - `timeouts > 0` → 「有 N 个阻塞型句柄被放弃、并熔断了 K 个 PID（这些进程的剩余句柄未检查）」，并列出前 5 个样本（句柄 + 访问掩码）
+- **无窗口命令行**（自动化/回归用）：
+  - `whodunit.exe --scan <path>` → 同样内容的文本报告
+  - `whodunit.exe --types` → `TypeIndexInfo { types, file_index, handles_total }`（本机 Win11：73 / 42 / ~33 万）
+
+### 实测（Win11 26300，未提权，发布版）
+
+| 项 | 值 |
+|---|---|
+| `--scan` 单个文件（写锁样本） | **4.16–4.25 s**；命中 1（`powershell.exe` handle `0x938` access `0x12019f`） |
+| 候选 File 句柄 | 26 197（比 handlescan 的 ~22 k 略多，因为这次机器上多跑了一个终端/VM） |
+| 打不开的进程句柄 | 6 568 → UI 自动打出「结果可能不全」提示 |
+| 阻塞超时 / 熔断 | 74 次 / 74 个 PID，跳过 1 630 句柄（TGitCache、msedgewebview2、chrome、herdr-core、OpenConsole、pwsh、Proxifier …） |
+| 目录扫（无占用） | 耗时 4.16 s，命中 0（正常） |
+| 不存在的路径 | 立即报错：`打不开目标（GetLastError=2）`，不会卡 4 s |
+| 深扫同时 GUI 内存 | WorkingSet **30.7 MB** / Private **8.4 MB**（初检后 28.0 / 6.1 → 深扫期间只多 ~3 MB） |
+| 窗口出现 | 449 ms |
+
+### 还没做的（M1 剩余）
+
+- **子进程隔离**（plan D5）：现在深扫跑在**后台线程**里（可接受，因为原型阶段；但一个真挂死的探针靠 50 ms 超时+TerminateThread 兑付，不是硬隔离）。Phase 1 改成子进程：可取消、可进度、崩溃不传染。
+- **进度条**：现在只有「已等 x.x s」，不知道扫到哪；子进程方案可以报进度。
+- **“拖入即扫”只取了第一个文件**（多选拖入时其余只列路径，不排队扫）。
+- `open_failed` 的**具体进程名单**（哪些进程打不开）还没列出，只给了数量。
+- 还没做“以管理员重扫”按钮（需提权流程）。
+
