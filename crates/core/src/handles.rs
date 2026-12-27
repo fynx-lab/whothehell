@@ -755,3 +755,103 @@ pub fn run_scan_worker(path: &str) {
     );
     let _ = w.flush();
 }
+
+// ---------------------------------------------------------------------------
+// 行协议（子进程 / 提权 worker 共用）：把 FindReport 写成 text，或从 text 解回
+// ---------------------------------------------------------------------------
+
+pub fn wire_text(rep: &FindReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("TARGET	{}
+", rep.target));
+    out.push_str(&format!("FILEID	{}
+", rep.file_id));
+    if let Some(e) = &rep.error {
+        out.push_str(&format!("ERROR	{}
+", e.replace('\t', " ").replace('\n', " ")));
+    }
+    for h in &rep.holders {
+        out.push_str(&format!(
+            "HOLDER	{}	{}	{:#x}	{:#x}	{}
+",
+            h.pid,
+            h.process.replace('\t', " "),
+            h.handle,
+            h.access,
+            h.object_name.replace('\t', " ")
+        ));
+    }
+    for (pid, name, handle, access) in &rep.timeout_samples {
+        out.push_str(&format!("TIMEOUT	{}	{}	{:#x}	{:#x}
+", pid, name.replace('\t', " "), handle, access));
+    }
+    for (pid, name) in &rep.open_failed_pids {
+        out.push_str(&format!("OPENFAIL	{}	{}
+", pid, name.replace('\t', " ")));
+    }
+    out.push_str(&format!(
+        "STATS	{}	{}	{}	{}	{}	{}	{}	{:.3}
+",
+        rep.candidates,
+        rep.holders.len(),
+        rep.open_failed,
+        rep.dup_failed,
+        rep.timeouts,
+        rep.circuit_pids,
+        rep.circuit_skipped,
+        rep.elapsed_ms
+    ));
+    out
+}
+
+pub fn parse_wire_text(text: &str) -> FindReport {
+    let mut rep = FindReport::default();
+    for line in text.lines() {
+        let mut it = line.split('\t');
+        match it.next() {
+            Some("TARGET") => rep.target = it.next().unwrap_or("").to_string(),
+            Some("FILEID") => rep.file_id = it.next().unwrap_or("").to_string(),
+            Some("ERROR") => rep.error = Some(it.next().unwrap_or("").to_string()),
+            Some("HOLDER") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let process = it.next().unwrap_or("").to_string();
+                let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let object_name = it.next().unwrap_or("").to_string();
+                rep.holders.push(Holder { pid, process, handle, access, object_name });
+            }
+            Some("TIMEOUT") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let name = it.next().unwrap_or("").to_string();
+                let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                rep.timeout_samples.push((pid, name, handle, access));
+            }
+            Some("OPENFAIL") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let name = it.next().unwrap_or("").to_string();
+                rep.open_failed_pids.push((pid, name));
+            }
+            Some("STATS") => {
+                let mut n = || it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                rep.candidates = n();
+                let _hits = n();
+                rep.open_failed = n();
+                rep.dup_failed = n();
+                rep.timeouts = n();
+                rep.circuit_pids = n();
+                rep.circuit_skipped = n();
+                rep.elapsed_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+            _ => {}
+        }
+    }
+    rep
+}
+
+/// 提权 worker（）：写行协议文件
+pub fn write_wire_file(rep: &FindReport, path: &str) -> std::io::Result<()> {
+    let head = format!("ELEVATED	{}
+", if crate::elevate::is_elevated() { 1 } else { 0 });
+    std::fs::write(path, head + &wire_text(rep))
+}

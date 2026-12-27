@@ -162,7 +162,52 @@ elapsed: 560–1415 ms
 
 ---
 
-## 10. 其它 UI 改动
+## 10. 权限礼仪 C5 — 一键提权 + 保留上下文（2026-12-27）
+
+`crates/core/src/elevate.rs`：
+
+- `is_elevated()`（`OpenProcessToken` + `GetTokenInformation(TokenElevation)`）；
+- `run_elevated_worker(kind, arg, outfile)`：**`ShellExecuteW(..., "runas", ...)`** 拉起提权后的自己：
+  - `whodunit.exe --elevated-worker scan  "<path>" "<outfile>"` → 写手柄行协议文件（首行 `ELEVATED 1/0`）
+  - `whodunit.exe --elevated-worker power ""       "<outfile>"` → 写电源行协议文件
+- 父进程后台线程 `wait_for_outfile`（90 s）轮询 outfile，读到后 `parse_wire_text` 并送回 UI；
+  **UAC 被点「否」**（`ShellExecuteW` 返回 5 = SE_ERR_ACCESSDENIED）时返回错误，**不反复弹**。
+- UI：
+  - M1 卡片结果下方：「**以管理员重扫**」按钮（仅非提权时显示）；提权完成后目标行多标【管理员结果】，**结果覆盖在原位（保留当前路径/上下文）**；
+  - M4 卡片：非提权且有 `denied` 时显示「**以管理员刷新电源**」，提权后 45/50 直接补齐；
+  - 顶部显示提权失败/取消原因（如 `UAC 被拒绍（SE_ERR_ACCESSDENIED）`）。
+- CLI 验证入口：`whodunit.exe --elevated-power`、`whodunit.exe --elevated-scan <path>`（会弹 UAC）。
+
+### 实测（Win11 26300，经 ShellExecuteW runas 真实弹 UAC）
+
+```
+whodunit --elevated-power
+  elevated_power: requests=2 timers=0 denied=[]
+  [SYSTEMx1] 内核/驱动 [\FileSystem\rdbss]  <资源字符串 wkssvc.dll #105>
+  [EXECUTIONx1] 进程 PID=12960 …ChatGPT.exe  Electron
+
+whodunit --elevated-scan <锁住的 s01 样本>
+  worker 提权: 是
+  占用者: 78252 powershell.exe 0x920 0x12019f …\e2.txt
+  统计: 候选 25677 · 命中 1 · 打不开 5754 · 复制失败 13 · 超时 82 · 熔断 82 个 PID / 跳过 2095 句柄 · 5349 ms
+```
+
+- 提权后 `denied` 清空、45 返回真实的请求（含 kernel/驱动类型与进程类型）——与 12-26 提权对照结果一致（当天 ChatGPT Electron + powershell S6 样本）。
+- 提权 worker 自报 `ELEVATED 1`，确认真的在提权上下文里跑。
+
+### 一个待复核的疑点
+
+`--elevated-scan` 的「打不开」只从非提权的 **6080 → 5754**（只降 ~5%），而 12-26 那次提权对照是 **5979 → 2235**（降 63%）。两次都是高完整性进程，不确定差异来自机器状态还是提权方式（`Start-Process -Verb RunAs` 的 PowerShell vs `ShellExecuteW runas`）。**待做**：同一会话里用两种方式各跑一遍同路径对比，确定“以管理员重扫到底能多看到多少”。
+
+### 还没做（C5 剩余）
+
+- UAC 被拒后的重试引导文案与“以管理员重新启动整个程序”入口。
+- 提权后 M4 的 `wake_armed` / event log 部分未重查（只重查了 45/50）。
+- 提权 worker 的输出文件在 `%TEMP%\whodunit-elev-*.txt`，正常读完即删；异常残留未清理。
+
+---
+
+## 11. 其它 UI 改动
 
 - 整页包了 `ui.scroll().w_fill().h_fill()`：四张卡片总高度超过窗口时可滚动（**注意**：CPUI 的 `ui.scroll()` 不写 `.w_fill().h_fill()` 会塔缩成一片空白 —— 踩过一次）。
 - 命令行位置参数修正：`--port 18083` 的 `18083` 不再被当成「初始扫描目标」（早期会把 18083 当路径去扫，报 GetLastError=2）。

@@ -23,8 +23,16 @@ use cpui::{App, AppControl, Options, Style, Ui, Waker};
 use whodunit_core::audio::{self, Session};
 use whodunit_core::handles::{self, FindReport};
 use whodunit_core::ports::{self, PortEntry};
+use whodunit_core::elevate;
 use whodunit_core::power::{self, PowerReport};
 use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
+
+#[derive(Clone, Debug)]
+enum ElevMsg {
+    Scan(FindReport),
+    Power(PowerReport),
+    Failed(String, String),
+}
 
 #[derive(Clone, Debug)]
 enum ScanEvent {
@@ -65,11 +73,20 @@ struct Whodunit {
     power: Option<PowerReport>,
     power_rx: Option<Receiver<PowerReport>>,
     power_started: bool,
+
+    // ---- 权限礼仪 C5：一键提权重扫 / 刷新 ----
+    elevated: bool,
+    elevate_pending: Option<String>,
+    elevate_error: Option<String>,
+    scan_elevated: bool,
+    elev_tx: Sender<ElevMsg>,
+    elev_rx: Receiver<ElevMsg>,
 }
 
 impl Default for Whodunit {
     fn default() -> Self {
         let (scan_tx, scan_rx) = channel();
+        let (elev_tx, elev_rx) = channel();
         Whodunit {
             check: None,
             initial_ms: 0.0,
@@ -94,6 +111,12 @@ impl Default for Whodunit {
             power: None,
             power_rx: None,
             power_started: false,
+            elevated: elevate::is_elevated(),
+            elevate_pending: None,
+            elevate_error: None,
+            scan_elevated: false,
+            elev_tx,
+            elev_rx,
         }
     }
 }
@@ -136,6 +159,54 @@ impl Whodunit {
             let _ = tx.send(ScanEvent::Done(rep));
             waker.wake();
         });
+    }
+
+    /// 一键提权（C5）：ShellExecuteW runas 拉起 --elevated-worker，后台等 outfile 再解析。
+    fn start_elevated(&mut self, kind: &str, arg: &str, waker: Waker) {
+        self.elevate_pending = Some(kind.to_string());
+        self.elevate_error = None;
+        let tx = self.elev_tx.clone();
+        let kind_s = kind.to_string();
+        let arg_s = arg.to_string();
+        let out = elevate::temp_outfile(kind);
+        std::thread::spawn(move || {
+            let res: Result<String, String> = (|| {
+                elevate::run_elevated_worker(&kind_s, &arg_s, &out)?;
+                elevate::wait_for_outfile(&out, 90_000)
+            })();
+            match res {
+                Ok(text) => {
+                    if kind_s == "scan" {
+                        let _ = tx.send(ElevMsg::Scan(handles::parse_wire_text(&text)));
+                    } else {
+                        let _ = tx.send(ElevMsg::Power(power::parse_wire_text(&text)));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(ElevMsg::Failed(kind_s.clone(), e));
+                }
+            }
+            waker.wake();
+        });
+    }
+
+    fn drain_elev(&mut self) {
+        while let Ok(msg) = self.elev_rx.try_recv() {
+            self.elevate_pending = None;
+            match msg {
+                ElevMsg::Scan(rep) => {
+                    self.scan_report = Some(rep);
+                    self.scan_pending = false;
+                    self.scan_elevated = true;
+                }
+                ElevMsg::Power(p) => {
+                    self.power = Some(p);
+                }
+                ElevMsg::Failed(kind, e) => {
+                    self.elevate_error = Some(format!("{kind}: {e}"));
+                }
+            }
+        }
     }
 
     fn cancel_scan(&mut self) {
@@ -254,8 +325,14 @@ impl App for Whodunit {
         let mut want_scan: Option<String> = None;
         let mut cancel_scan_clicked = false;
         let mut want_port: Option<u16> = None;
+        let mut want_elev_scan = false;
+        let mut want_elev_power = false;
         let port_report = self.port_report.clone();
         let power_rep = self.power.clone();
+        let elevated_now = self.elevated;
+        let elevate_pending = self.elevate_pending.clone();
+        let elevate_error = self.elevate_error.clone();
+        let scan_elevated = self.scan_elevated;
 
         // ---- 5) 界面 ----
         ui.scroll().w_fill().h_fill().children(|ui| {
@@ -272,6 +349,9 @@ impl App for Whodunit {
             ui.text("打开即初检 · 零常驻 · 零联网 · 零驱动 · 零遥测 · MIT").text_sm().muted();
             if let Some(a) = &last_action {
                 ui.text(a.clone()).text_sm().muted();
+            }
+            if let Some(e) = &elevate_error {
+                ui.text(format!("提权失败/取消：{e}")).text_sm();
             }
 
             // 卡片 1：谁在发声（M5，V0.1 亮点）
@@ -341,7 +421,7 @@ impl App for Whodunit {
                     if let Some(err) = &rep.error {
                         ui.text(format!("失败：{err}")).text_sm();
                     } else {
-                        ui.text(format!("目标：{}  ·  FileId {}", rep.target, rep.file_id)).text_sm().mono();
+                        ui.text(format!("目标：{}  ·  FileId {}{}", rep.target, rep.file_id, if scan_elevated { "  ·  【管理员结果】" } else { "" })).text_sm().mono();
                         if rep.holders.is_empty() {
                             ui.text("没有发现持有者（可能：句柄属于打不开的进程，见下方统计；或占用来自映射/内核，见待办）")
                                 .text_sm()
@@ -398,6 +478,17 @@ impl App for Whodunit {
                             .muted();
                         }
                     }
+                }
+                if !elevated_now && scan_report.is_some() && !scan_pending {
+                    ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                        if ui.button("以管理员重扫").clicked() {
+                            want_elev_scan = true;
+                        }
+                        ui.text("会弹 UAC；提权后的子进程重扫同一路径，结果覆盖上面（保留当前上下文）。").text_sm().muted();
+                    });
+                }
+                if elevate_pending.as_deref() == Some("scan") {
+                    ui.text("等待 UAC 确认 / 提权重扫中…（提权子进程写回结果后自动刷新）").text_sm();
                 }
                 if !dropped.is_empty() && scan_report.is_none() && !scan_pending {
                     for p in &dropped {
@@ -524,7 +615,18 @@ impl App for Whodunit {
                                 ui.text(format!("唤醒定时器：{t}")).text_sm();
                             }
                         }
-                        ui.text(format!("查询耗时 {:.0} ms", p.elapsed_ms)).text_sm().muted();
+                        ui.text(format!("查询耗时 {:.0} ms{}{}", p.elapsed_ms, if elevated_now { "（已提权）" } else { "（未提权）" }, if p.denied.is_empty() { "" } else { " · 有子项因权限被拒，见上" })).text_sm().muted();
+                        if !elevated_now && !p.denied.is_empty() {
+                            ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                if ui.button("以管理员刷新电源").clicked() {
+                                    want_elev_power = true;
+                                }
+                                ui.text("会弹 UAC；提权后 45/50（谁在阻止睡眠 / 唤醒定时器）才能读。").text_sm().muted();
+                            });
+                        }
+                        if elevate_pending.as_deref() == Some("power") {
+                            ui.text("等待 UAC 确认 / 提权查询中…").text_sm();
+                        }
                     }
                 }
             });
@@ -545,6 +647,18 @@ impl App for Whodunit {
         }
         if let Some(p) = want_port {
             self.port_report = Some((p, ports::port_holders(p, None)));
+            ui.request_repaint();
+        }
+        if want_elev_scan {
+            if let Some(rep) = self.scan_report.clone() {
+                let waker = ui.waker();
+                self.start_elevated("scan", &rep.target, waker);
+                ui.request_repaint();
+            }
+        }
+        if want_elev_power {
+            let waker = ui.waker();
+            self.start_elevated("power", "", waker);
             ui.request_repaint();
         }
         if let Some(t) = want_scan {
@@ -582,6 +696,7 @@ impl App for Whodunit {
             }
         }
         self.drain_scan();
+        self.drain_elev();
         if app.windows().is_empty() {
             app.quit();
         }
@@ -593,6 +708,7 @@ impl App for Whodunit {
 // ---------------------------------------------------------------------------
 
 fn print_report(rep: &FindReport) {
+    println!("提权   : {}", if elevate::is_elevated() { "是" } else { "否" });
     println!("目标   : {}", rep.target);
     println!("FileId : {}", rep.file_id);
     if rep.cancelled {
@@ -625,6 +741,67 @@ fn main() -> Result<(), cpui::Error> {
     audio::com_init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
+        Some("--elevated-worker") => {
+            // 提权子进程（由 ShellExecuteW runas 拉起）：把结果按行协议写进 outfile
+            let kind = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            let arg = args.get(2).cloned().unwrap_or_default();
+            let out = args.get(3).cloned().unwrap_or_default();
+            if out.is_empty() {
+                eprintln!("用法：whodunit --elevated-worker <scan|power> <arg> <outfile>");
+                return Ok(());
+            }
+            match kind {
+                "scan" => {
+                    let rep = handles::find_holders(&arg);
+                    let _ = handles::write_wire_file(&rep, &out);
+                }
+                "power" => {
+                    let p = power::report();
+                    let _ = std::fs::write(&out, power::wire_text(&p));
+                }
+                _ => eprintln!("未知 worker 类型：{kind}"),
+            }
+            return Ok(());
+        }
+        Some("--elevated-scan") => {
+            if let Some(p) = args.get(1) {
+                let out = elevate::temp_outfile("scan");
+                match elevate::run_elevated_worker("scan", p, &out) {
+                    Ok(()) => match elevate::wait_for_outfile(&out, 90_000) {
+                        Ok(text) => {
+                            println!("worker 提权: {}", if text.contains("ELEVATED	1") { "是" } else { "否" });
+                            print_report(&handles::parse_wire_text(&text))
+                        }
+                        Err(e) => println!("提权结果读取失败：{e}"),
+                    },
+                    Err(e) => println!("{e}"),
+                }
+            } else {
+                eprintln!("用法：whodunit --elevated-scan <path>");
+            }
+            return Ok(());
+        }
+        Some("--elevated-power") => {
+            let out = elevate::temp_outfile("power");
+            match elevate::run_elevated_worker("power", "", &out) {
+                Ok(()) => match elevate::wait_for_outfile(&out, 90_000) {
+                    Ok(text) => {
+                        let p = power::parse_wire_text(&text);
+                        println!("elevated_power: requests={} timers={} denied={:?}", p.requests.len(), p.timers.len(), p.denied);
+                        for r in &p.requests {
+                            let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}x{n}")).collect();
+                            println!("  [{}] {}  {}", kinds.join(","), r.who, r.reason);
+                        }
+                        for t in &p.timers {
+                            println!("  timer: {t}");
+                        }
+                    }
+                    Err(e) => println!("提权结果读取失败：{e}"),
+                },
+                Err(e) => println!("{e}"),
+            }
+            return Ok(());
+        }
         Some("--scan-worker") => {
             if let Some(p) = args.get(1) {
                 handles::run_scan_worker(p);

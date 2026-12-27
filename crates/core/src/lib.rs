@@ -10,6 +10,7 @@
 //! - [`process`] — 进程名快照（Toolhelp）
 
 pub mod audio;
+pub mod elevate;
 pub mod handles;
 pub mod ports;
 pub mod power;

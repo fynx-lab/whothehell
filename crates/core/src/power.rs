@@ -268,6 +268,8 @@ pub fn report() -> PowerReport {
         }
     }
 
+    rep.wake_sources.retain(|s| !s.trim().is_empty()); // 实测出现过 1 条空描述（Count=1 但无源信息）
+
     // ---- 45: GetPowerRequestList（要管理员）----
     match query(GET_POWER_REQUEST_LIST, 8192) {
         Ok(buf) => {
@@ -406,4 +408,86 @@ pub fn wake_time_utc(last_wake_raw: u64) -> Option<(String, bool)> {
     let wake_secs = wake.as_secs() as i64;
     let boot_secs = boot.as_secs() as i64;
     Some((fmt_utc(wake_secs), (wake_secs - boot_secs).abs() <= 90))
+}
+
+// ---------------------------------------------------------------------------
+// 行协议（提权 worker 用）：PowerReport <-> text
+// ---------------------------------------------------------------------------
+
+pub fn wire_text(p: &PowerReport) -> String {
+    let mut o = String::new();
+    o.push_str(&format!("LAST_WAKE	{}
+", p.last_wake_raw));
+    for w in &p.wake_sources {
+        o.push_str(&format!("WAKE_SOURCE	{}
+", w.replace('\t', " ")));
+    }
+    for d in &p.wake_armed {
+        o.push_str(&format!("WAKE_ARMED	{}
+", d.replace('\t', " ")));
+    }
+    o.push_str(&format!("REQUESTS_TOTAL	{}
+", p.requests_total_entries));
+    for r in &p.requests {
+        let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
+        o.push_str(&format!("REQUEST	{}	{}	{}	{}
+", kinds.join(","), r.total, r.who.replace('\t', " "), r.reason.replace('\t', " ")));
+    }
+    for t in &p.timers {
+        o.push_str(&format!("TIMER	{}
+", t.replace('\t', " ")));
+    }
+    for d in &p.denied {
+        o.push_str(&format!("DENIED	{}
+", d));
+    }
+    o.push_str(&format!("ELAPSED	{:.3}
+", p.elapsed_ms));
+    o
+}
+
+pub fn parse_wire_text(text: &str) -> PowerReport {
+    let mut rep = PowerReport {
+        elapsed_ms: 0.0,
+        elevated_like: false,
+        last_wake_raw: 0,
+        wake_sources: Vec::new(),
+        requests: Vec::new(),
+        requests_total_entries: 0,
+        timers: Vec::new(),
+        wake_armed: Vec::new(),
+        denied: Vec::new(),
+    };
+    for line in text.lines() {
+        let mut it = line.split('\t');
+        match it.next() {
+            Some("LAST_WAKE") => rep.last_wake_raw = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            Some("WAKE_SOURCE") => rep.wake_sources.push(it.next().unwrap_or("").to_string()),
+            Some("WAKE_ARMED") => rep.wake_armed.push(it.next().unwrap_or("").to_string()),
+            Some("REQUESTS_TOTAL") => rep.requests_total_entries = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            Some("REQUEST") => {
+                let kinds_raw = it.next().unwrap_or("");
+                let total = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let who = it.next().unwrap_or("").to_string();
+                let reason = it.next().unwrap_or("").to_string();
+                let mut kinds = Vec::new();
+                for kv in kinds_raw.split(',') {
+                    if let Some((k, n)) = kv.split_once('=') {
+                        kinds.push((k.to_string(), n.parse().unwrap_or(0)));
+                    }
+                }
+                rep.requests.push(PowerRequest { kinds, who, reason, total, kind_hint: String::new() });
+            }
+            Some("TIMER") => rep.timers.push(it.next().unwrap_or("").to_string()),
+            Some("DENIED") => rep.denied.push(match it.next().unwrap_or("") {
+                "谁在阻止睡眠（GetPowerRequestList）" => "谁在阻止睡眠（GetPowerRequestList）",
+                "唤醒定时器（WakeTimerList）" => "唤醒定时器（WakeTimerList）",
+                _ => "x",
+            }),
+            Some("ELAPSED") => rep.elapsed_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            _ => {}
+        }
+    }
+    rep.elevated_like = rep.denied.is_empty();
+    rep
 }
