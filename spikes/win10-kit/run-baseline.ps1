@@ -20,8 +20,13 @@ function Say([string]$t) { $L.Add($t); Write-Host $t }
 function Section([string]$t) { Say ""; Say ("===== " + $t + " =====") }
 function Run([string]$exe, [string[]]$argv) {
     Say ("> " + (Split-Path -Leaf $exe) + " " + ($argv -join ' '))
-    try { $out = & $exe @argv 2>&1 | Out-String } catch { $out = "EXCEPTION: $_" }
-    Say $out.TrimEnd()
+    if (-not (Test-Path $exe)) { Say "  !! 找不到 exe：$exe"; return }
+    try {
+        $out = & $exe @argv 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        Say $out.TrimEnd()
+        Say ("  [exit=" + $code + "]")
+    } catch { Say ("EXCEPTION: " + $_) }
 }
 
 # ---------------------------------------------------------------- 0. 环境
@@ -43,6 +48,8 @@ elseif ("$rel" -match '^190(41|42|43)$') { Say "==> 版本判定：Windows 10 19
 elseif ([int]"$rel" -ge 22000) { Say "==> 版本判定：这是 Windows 11，不是 Win10 基线" }
 else { Say "==> 版本判定：build $rel（非 1904x）" }
 Say ("Defender 实时保护: " + (Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object -ExpandProperty RealTimeProtectionEnabled))
+Say ("vcruntime140.dll: " + (Test-Path 'C:\Windows\System32\vcruntime140.dll') + "   (False = 没装 VC++ 运行库；静态 CRT 的 kit 不再需要它)")
+Say ("bin 内容       : " + ((Get-ChildItem $bin | ForEach-Object { $_.Name + "(" + [math]::Round($_.Length / 1KB) + "KB)" }) -join ", "))
 
 # ---------------------------------------------------------------- 1. 类型索引（Spike A 关键指标）
 Section "1. handlescan types（关键：File 类型索引在 Win10 上是否仍是 42）"

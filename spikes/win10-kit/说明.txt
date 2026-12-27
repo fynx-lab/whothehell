@@ -1,5 +1,9 @@
-Whodunit — Win10 基线测试套件（19044 / 19045 均可）
+Whodunit — Win10 基线测试套件（19044 / 19045 均可）—— v2（静态 CRT）
 ====================================================
+
+v2 改动：所有 exe 改为 静态链接 CRT（+crt-static），不再依赖 VCRUNTIME140.dll / api-ms-win-crt-*。
+v1 在没装 VC++ 运行库的干净 Win10 上会无声退出（报告里每段空白），本版应已修复。
+报告的「0. 环境」会多两行：vcruntime140.dll 是否存在、bin 里四个 exe 的大小，供确认。
 
 这个包只做一件事：在 Win10 机器上把 Phase 0 的验证重跑一遍，产出一份报告文件发回来。
 
@@ -20,7 +24,7 @@ Whodunit — Win10 基线测试套件（19044 / 19045 均可）
   5) 把那个 .txt 文件发回
 
 ■ 它跑什么（每段都有标题）
-  0. 环境/版本：产品名、DisplayVersion、Build、UBR、是否管理员、Defender 状态
+  0. 环境/版本：产品名、DisplayVersion、Build、UBR、是否管理员、Defender 状态、vcruntime140 是否存在、bin 文件清单
      （脚本自己会判定是不是 19044/19045/1904x/不是 Win10）
   1. handlescan types   → 看 Win10 上 File 类型索引是不是仍是 42
   2. 起 s01/s02/s03 样本 → 通道 A（Restart Manager）与通道 B（句柄表）各查一遍（写锁/只读/目录）
