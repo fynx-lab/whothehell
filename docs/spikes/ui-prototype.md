@@ -58,25 +58,31 @@ target\release\whodunit.exe
 
 ## 5. M1「谁占着这个文件 / 文件夹」已接入（2026-12-27）
 
-![M1 结果截图](img/ui-prototype-m1.png)
+![M1 结果截图](img/ui-scan-result.png)
+
+扫描中（子进程隔离 + 进度 + 取消）：
+
+![M1 扫描中](img/ui-scan-pending.png)
 
 `spikes/spike0/src/bin/handlescan.rs` 的验证过的逻辑已移植到 `crates/core/src/handles.rs`（`find_holders(path)`），并接进 GUI：
 
 - **入口**：把文件/文件夹**拖进窗口**；或在卡片里的输入框粘路径 → 点「分析」；启动时可以 `whodunit.exe <path>` 直接自动扫。
-- **后台线程跑深扫**（不卡 UI）：扫描中显示「正在深扫 …（已等 x.x s）」，完成后 `Waker` 唤醒重绘。
+- **子进程隔离（plan D5，2026-12-27 起）**：深扫跑在 `whodunit.exe --scan-worker <path>` 子进程里，父进程读它的行协议（`PROGRESS` / `HOLDER` / `TIMEOUT` / `STATS`）；**可取消**（取消按钮 → kill 子进程，0.66 s 内返回）、**带进度**（每 1000 个句柄报一次：`已等 1.8 s，进度 58%：197000/337375 句柄`）、**崩溃不传染**；完成后 `Waker` 唤醒重绘。
 - **结果卡片**：目标路径 + FileId；占用者表（PID / 进程 / 句柄 / 访问掩码 / `\Device\…` 对象名）；统计行（候选 / 命中 / 打不开的进程 / 复制失败 / 超时 / 熔断 PID / 跳过句柄 / 耗时）。
 - **两条诚实提示**（自动根据统计出现）：
   - `open_failed > 0` → 「结果可能不全：有句柄属于当前权限打不开的进程 —— 以管理员重跑可看到更多」
   - `timeouts > 0` → 「有 N 个阻塞型句柄被放弃、并熔断了 K 个 PID（这些进程的剩余句柄未检查）」，并列出前 5 个样本（句柄 + 访问掩码）
 - **无窗口命令行**（自动化/回归用）：
-  - `whodunit.exe --scan <path>` → 同样内容的文本报告
+  - `whodunit.exe --scan <path>` → 同样内容的文本报告（走同一条子进程路径；`--cancel-ms N` 可验证取消）
+  - `whodunit.exe --scan-worker <path>` → 子进程侧行协议（`TARGET`/`FILEID`/`ERROR`/`HOLDER`/`TIMEOUT`/`STATS` + `PROGRESS`）
   - `whodunit.exe --types` → `TypeIndexInfo { types, file_index, handles_total }`（本机 Win11：73 / 42 / ~33 万）
 
 ### 实测（Win11 26300，未提权，发布版）
 
 | 项 | 值 |
 |---|---|
-| `--scan` 单个文件（写锁样本） | **4.16–4.25 s**；命中 1（`powershell.exe` handle `0x938` access `0x12019f`） |
+| `--scan` 单个文件（写锁样本） | **4.16–4.46 s**（子进程版 4.30–4.46 s）；命中 1（`powershell.exe` handle `0x9a8` access `0x12019f`） |
+| 取消（`--cancel-ms 600`） | **0.66 s** 返回「已取消（子进程被 kill）」 |
 | 候选 File 句柄 | 26 197（比 handlescan 的 ~22 k 略多，因为这次机器上多跑了一个终端/VM） |
 | 打不开的进程句柄 | 6 568 → UI 自动打出「结果可能不全」提示 |
 | 阻塞超时 / 熔断 | 74 次 / 74 个 PID，跳过 1 630 句柄（TGitCache、msedgewebview2、chrome、herdr-core、OpenConsole、pwsh、Proxifier …） |
@@ -87,9 +93,9 @@ target\release\whodunit.exe
 
 ### 还没做的（M1 剩余）
 
-- **子进程隔离**（plan D5）：现在深扫跑在**后台线程**里（可接受，因为原型阶段；但一个真挂死的探针靠 50 ms 超时+TerminateThread 兑付，不是硬隔离）。Phase 1 改成子进程：可取消、可进度、崩溃不传染。
-- **进度条**：现在只有「已等 x.x s」，不知道扫到哪；子进程方案可以报进度。
-- **“拖入即扫”只取了第一个文件**（多选拖入时其余只列路径，不排队扫）。
+- ~~子进程隔离（plan D5）~~ ✅ 已做（见上）；~~进度~~ / ~~取消~~ ✅ 已做。
+- **拖入即扫只取了第一个文件**（多选拖入时其余只列路径，不排队扫）。
 - `open_failed` 的**具体进程名单**（哪些进程打不开）还没列出，只给了数量。
 - 还没做“以管理员重扫”按钮（需提权流程）。
+- 子进程还没加**整体超时**（现在靠取消按钮 + 50 ms 探针超时；若子进程整个挂死，父进程循环会一直等 —— 下一步加 15 s 硬上限自动 kill）。
 
