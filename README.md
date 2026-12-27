@@ -46,7 +46,8 @@
    - 打开即初检（20–27 ms）、“谁在发声”+一键静音；
    - **M1 句柄深扫**（子进程隔离 + 进度 + 取消，4.3 s，占用者表 + 熔断/权限不足提示）；
    - **M3 端口**（TCP/UDP × IPv4/IPv6，`--ports`/`--listening`）；
-   - 见 `docs/spikes/ui-prototype.md`。**下一步：M4 电源（需提权，卡片上标注）+ M3 保留段诊断（现成例子：5199 落在 5141–5240）+ 整体超时/管理员重扫**。
+   - **M4 电源**（`--power`：LastWakeTime 换算、wake_armed；45/50 如实标“需管理员”）；非空唤醒历史已拿到；
+   - 见 `docs/spikes/ui-prototype.md`。**下一步：M3 保留段诊断 + 子进程整体超时/管理员重扫按钮 + 一键提权重扫（C5 权限礼仪）+ 剩余形态（纯 Section、U 盘 M2）**。
 3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 2026-12-27 通过（见 `docs/spikes/win10-baseline.md`）；待做：**Defender 全盘扫描门禁** + 尚未覆盖的占用形态（纯 Section 映射、delete-pending、网络共享、U 盘）+ **5 个真实用户样本** + 非空唤醒历史。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。

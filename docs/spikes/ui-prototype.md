@@ -120,7 +120,40 @@ target\release\whodunit.exe
 
 ---
 
-## 7. 其它 UI 改动
+## 9. M4「谁阻止了睡眠 / 谁唤醒了它」已接入（2026-12-27）
+
+`crates/core/src/power.rs`（从 `spikes/spike0` 的 powerscan 移植，双基线验证过的解析器）：
+
+- **免提权也能拿的**：`LastWakeTime`(14)、`SystemWakeSource`(35)、`powercfg /devicequery wake_armed`（第 4 件）；
+- **要管理员的**：`GetPowerRequestList`(45)、`WakeTimerList`(50) → 非管理员时如实写「需要管理员（STATUS_ACCESS_DENIED）」，与 `powercfg` 一致；
+- **UI 规则（实测得到）**：45 只展示 `PowerRequestCount` 之和 > 0 的条目，并注明“共 N 条 / 已过滤 M 条零计数登记簿”；
+- **时间换算**：`LastWakeTime` 是中断时间（100ns，自开机起）→ 换 UTC；若换算结果 = 开机时刻（±90 s）则显示「自本次开机以来没有唤醒记录」；
+- 后台线程查一次（`powercfg` 子进程约 0.1–1.4 s，**不进 300 ms 初检**），完成后 `Waker` 唤醒。
+- **CLI**：`whodunit.exe --power`。
+
+### 实测（Win11 26300，非提权）
+
+```
+last_wake: 2572042077036 (100ns) = 257204.2s -> 2026-12-27 01:33:49 UTC (非开机时刻)
+wake_sources: (空)
+wake_armed: HID Keyboard Device ; HID-compliant mouse ; Realtek Gaming 2.5GbE Network ... ; USB4 路由器 (2.0)
+power_requests: 需要管理员（STATUS_ACCESS_DENIED）
+wake_timers: 需要管理员（STATUS_ACCESS_DENIED）
+elapsed: 560–1415 ms
+```
+
+→ **顺手抽到了第一份非空唤醒历史**（`LastWakeTime` 从 0 变 257204.2 s，换算 09:33:49 本地；与 `powercfg /lastwake` 的计数 1 / 唤醒源 0 一致）—— 详见 `power.md` §4。
+
+### 还没做的（M4 剩余）
+
+- **提权视角的 UI**：非管理员时 45/50 只显示「需要管理员」，还没做「一键提权保留上下文」按钮（plan C5 权限礼仪）。
+- `[DRIVER]` 条目的展示规则（本机提权下 `powercfg /requests` 没有任何 drv 条目，无真实数据）。
+- 唤醒源**非空**（某个设备/定时器真唤醒）的样本仍未遇到。
+- 事件日志（Kernel-Power 42/1/107）时间线未接。
+
+---
+
+## 10. 其它 UI 改动
 
 - 整页包了 `ui.scroll().w_fill().h_fill()`：四张卡片总高度超过窗口时可滚动（**注意**：CPUI 的 `ui.scroll()` 不写 `.w_fill().h_fill()` 会塔缩成一片空白 —— 踩过一次）。
 - 命令行位置参数修正：`--port 18083` 的 `18083` 不再被当成「初始扫描目标」（早期会把 18083 当路径去扫，报 GetLastError=2）。

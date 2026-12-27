@@ -1,6 +1,6 @@
 # Spike B — 电源四件套验证报告（Phase 0）
 
-> 状态：**部分通过（Win11 非提权+提权、Win10 19044 提权均已对照 powercfg；仍缺非空唤醒历史）**
+> 状态：**部分通过（Win11 非提权+提权、Win10 19044 提权均已对照 powercfg；非空唤醒历史已拿到）**
 > 日期：2026-12-26 ｜ 机器：Windows 11 **10.0.26300.10251**
 > 工具：`spikes/spike0/src/bin/powerscan.rs`（`NtPowerInformation` 直调，phnt `ntpoapi.h` 定义）
 > 样本：`s06-power-request.ps1`（`PowerCreateRequest` + `PowerSetRequest`）、`s07-wake-timer.ps1`（`SetWaitableTimer(fResume=TRUE)`）
@@ -92,7 +92,7 @@ powercfg /waketimers: [PROCESS] \Device\HarddiskVolume6\...\powershell.exe 设�
 ## 4. 还没做的（退出条件未满足部分）
 
 - [x] **提权对照**（2026-12-26 已做：requests / waketimers 与 `powercfg` 逐条对齐；差异 = 0）
-- [ ] **非空唤醒历史**：`LastWakeTime=0`、`SystemWakeSource.Count=0`、`powercfg /lastwake` 无记录 → 需要一台真的睡过/被唤醒过的机器，否则这条验收在结构上无法比对。
+- [x] **非空唤醒历史（2026-12-27 拿到）**：本机睡过/被唤醒后 `LastWakeTime` 从 0 变成 **2572042077036**（100ns）→ 换算 **2026-12-27 01:33:49 UTC（本地 09:33:49）**，不是开机时刻（开机 = 2026-12-24 02:07:05 UTC，中断时间 ≈ 272 000 s；差 15 000 s）→ 换算结果与时间线自洽。同期 `powercfg /lastwake` = **唤醒历史记录计数 1 / 唤醒源计数 0**，与我们的 `SystemWakeSource.Count = 0` 一致。→ 「LastWakeTime 非零」路径已验证，且与 powercfg 的计数一致（powercfg 不直接给时间，给不了更细的对齐）；唤醒源非空（某个设备/定时器真唤醒）仍未验。
 - [x] **Win10 19044 基线**（2026-12-27）：提权下 45 成功返回 **7 条**（全部 `PowerRequestCount=0`，过滤后与 `powercfg /requests` 全「无」一致，差异 0）、50 成功返回 0 条（与 `/waketimers` 一致）、14/35 为 0（与 `/lastwake` 一致）；**结构体布局跨版本一致，45/50 同样要管理员** —— 详见 `win10-baseline.md`
 - [ ] `DueTime` 语义二次确认（提权会话内隔 15 s 查两次：`probe-timers2.ps1` 已写好，UAC 未确认没跑成）。
 - [ ] `[DRIVER]` 条目：本机提权下 `powercfg /requests` **没有任何 [DRIVER] 条目**（内核条目计数全 0），所以“驱动持有请求”的展示规则仍未在真实数据上验证。

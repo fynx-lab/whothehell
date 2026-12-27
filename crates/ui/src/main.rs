@@ -23,6 +23,7 @@ use cpui::{App, AppControl, Options, Style, Ui, Waker};
 use whodunit_core::audio::{self, Session};
 use whodunit_core::handles::{self, FindReport};
 use whodunit_core::ports::{self, PortEntry};
+use whodunit_core::power::{self, PowerReport};
 use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
@@ -59,6 +60,11 @@ struct Whodunit {
     port_input: String,
     port_report: Option<(u16, Vec<PortEntry>)>,
     initial_port: Option<u16>,
+
+    // ---- M4 电源 ----
+    power: Option<PowerReport>,
+    power_rx: Option<Receiver<PowerReport>>,
+    power_started: bool,
 }
 
 impl Default for Whodunit {
@@ -85,6 +91,9 @@ impl Default for Whodunit {
             port_input: String::new(),
             port_report: None,
             initial_port: None,
+            power: None,
+            power_rx: None,
+            power_started: false,
         }
     }
 }
@@ -185,6 +194,19 @@ impl App for Whodunit {
             self.rx = Some(rx);
         }
 
+        // ---- 2b) M4 电源报告：后台查一次（powercfg 子进程 ~0.2 s，不进初检）----
+        if !self.power_started {
+            self.power_started = true;
+            let (tx, rx) = channel();
+            let waker: Waker = ui.waker();
+            std::thread::spawn(move || {
+                let r = power::report();
+                let _ = tx.send(r);
+                waker.wake();
+            });
+            self.power_rx = Some(rx);
+        }
+
         // ---- 3) 拖入的文件 → 自动开始深扫（Phase 1 接子进程隔离；现在后台线程跑）----
         if !ui.dropped_files().is_empty() {
             let fresh: Vec<String> = ui.dropped_files().iter().map(|p| p.display().to_string()).collect();
@@ -233,6 +255,7 @@ impl App for Whodunit {
         let mut cancel_scan_clicked = false;
         let mut want_port: Option<u16> = None;
         let port_report = self.port_report.clone();
+        let power_rep = self.power.clone();
 
         // ---- 5) 界面 ----
         ui.scroll().w_fill().h_fill().children(|ui| {
@@ -419,6 +442,77 @@ impl App for Whodunit {
                 }
             });
 
+            // 卡片 4：谁阻止了睡眠 / 谁唤醒了它（M4）
+            ui.card().children(|ui| {
+                ui.heading("谁阻止了睡眠 / 谁唤醒了它");
+                ui.text("LastWakeTime(14) / SystemWakeSource(35) 与 wake_armed 免管理员；谁在阻止睡眠(45) 与唤醒定时器(50) 需管理员（与 powercfg 一致）。")
+                    .text_sm()
+                    .muted();
+                match &power_rep {
+                    None => {
+                        ui.text("正在查询电源报告…").text_sm().muted();
+                    }
+                    Some(p) => {
+                        match power::wake_time_utc(p.last_wake_raw) {
+                            None => {
+                                ui.text("上次唤醒：自本次开机以来没有唤醒记录（LastWakeTime = 0）").text_sm();
+                            }
+                            Some((when, is_boot)) => {
+                                if is_boot {
+                                    ui.text(format!("上次唤醒：自本次开机以来没有唤醒记录（LastWakeTime 换算 = 开机时刻 {when}）")).text_sm();
+                                } else {
+                                    ui.text(format!("上次唤醒：{when}（中断时间 {:.1} s）", p.last_wake_raw as f64 / 1e7)).text_sm();
+                                }
+                            }
+                        }
+                        if p.wake_sources.is_empty() {
+                            ui.text("唤醒来源：无记录").text_sm();
+                        } else {
+                            for w in &p.wake_sources {
+                                ui.text(format!("唤醒来源：{w}")).text_sm();
+                            }
+                        }
+                        if p.wake_armed.is_empty() {
+                            ui.text("被武装的可唤醒设备：无（没有任何设备能唤醒这台机器）").text_sm();
+                        } else {
+                            ui.text(format!("被武装的可唤醒设备（{} 个）：{}", p.wake_armed.len(), p.wake_armed.join(" · "))).text_sm();
+                        }
+                        if p.denied.iter().any(|d| d.contains("GetPowerRequestList")) {
+                            ui.text("谁在阻止睡眠：需要管理员（非管理员下 NtPowerInformation(45) 返回 STATUS_ACCESS_DENIED）")
+                                .text_sm();
+                        } else if p.requests.is_empty() {
+                            ui.text(format!(
+                                "正在阻止睡眠的请求：无（GetPowerRequestList 返回 {} 条，全部是零计数的内核/驱动登记簿；与 powercfg /requests 一致）",
+                                p.requests_total_entries
+                            ))
+                            .text_sm();
+                        } else {
+                            ui.text(format!(
+                                "正在阻止睡眠的请求（{} 条有效 / 共 {} 条，零计数登记簿已过滤）：",
+                                p.requests.len(),
+                                p.requests_total_entries
+                            ))
+                            .text_sm();
+                            for r in &p.requests {
+                                let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}×{n}")).collect();
+                                let rs = if r.reason.is_empty() { String::new() } else { format!(" | reason: {}", r.reason) };
+                                ui.text(format!("  {}  {}  ({}){rs}", kinds.join(","), r.who, r.total)).text_sm().mono();
+                            }
+                        }
+                        if p.denied.iter().any(|d| d.contains("WakeTimerList")) {
+                            ui.text("唤醒定时器：需要管理员（NtPowerInformation(50) 返回 STATUS_ACCESS_DENIED）").text_sm();
+                        } else if p.timers.is_empty() {
+                            ui.text("唤醒定时器：无").text_sm();
+                        } else {
+                            for t in &p.timers {
+                                ui.text(format!("唤醒定时器：{t}")).text_sm();
+                            }
+                        }
+                        ui.text(format!("查询耗时 {:.0} ms", p.elapsed_ms)).text_sm().muted();
+                    }
+                }
+            });
+
             // 卡片 3：初检明细（证明 300 ms 预算）
             ui.card().children(|ui| {
                 ui.heading("初检明细（预算 300 ms）");
@@ -464,6 +558,11 @@ impl App for Whodunit {
             if let Some(c) = latest {
                 self.merge_peaks(&c);
                 self.check = Some(c);
+            }
+        }
+        if let Some(rx) = &self.power_rx {
+            while let Ok(r) = rx.try_recv() {
+                self.power = Some(r);
             }
         }
         self.drain_scan();
@@ -558,6 +657,37 @@ fn main() -> Result<(), cpui::Error> {
             } else {
                 eprintln!("用法：whodunit --ports <port>");
             }
+            return Ok(());
+        }
+        Some("--power") => {
+            let p = power::report();
+            match power::wake_time_utc(p.last_wake_raw) {
+                None => println!("last_wake: 0（自本次开机以来没有唤醒记录）"),
+                Some((when, is_boot)) => println!(
+                    "last_wake: {} (100ns) = {:.1}s -> {} ({})",
+                    p.last_wake_raw,
+                    p.last_wake_raw as f64 / 1e7,
+                    when,
+                    if is_boot { "= 开机时刻，即无唤醒记录" } else { "非开机时刻" }
+                ),
+            }
+            println!("wake_sources: {}", if p.wake_sources.is_empty() { "无".to_string() } else { p.wake_sources.join(" ; ") });
+            println!("wake_armed: {}", if p.wake_armed.is_empty() { "无".to_string() } else { p.wake_armed.join(" ; ") });
+            if p.denied.iter().any(|d| d.contains("GetPowerRequestList")) {
+                println!("power_requests: 需要管理员（STATUS_ACCESS_DENIED）");
+            } else {
+                println!("power_requests: {} 条有效 / 共 {} 条", p.requests.len(), p.requests_total_entries);
+                for r in &p.requests {
+                    let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}x{n}")).collect();
+                    println!("  [{}] {}  {}", kinds.join(","), r.who, r.reason);
+                }
+            }
+            if p.denied.iter().any(|d| d.contains("WakeTimerList")) {
+                println!("wake_timers: 需要管理员（STATUS_ACCESS_DENIED）");
+            } else {
+                println!("wake_timers: {}", if p.timers.is_empty() { "无".to_string() } else { p.timers.join(" ; ") });
+            }
+            println!("elapsed: {:.0} ms", p.elapsed_ms);
             return Ok(());
         }
         Some("--listening") => {
