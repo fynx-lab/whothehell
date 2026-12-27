@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Build (release)
+        run: cargo build --release --workspace
+      - name: Unit tests
+        run: cargo test --workspace --release
+      - name: Set up MSVC tools (for dumpbin)
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Gate — 禁止动态 CRT（VCRUNTIME140 / api-ms-win-crt-*）
+        shell: pwsh
+        run: |
+          # 2026-12-27 的教训：Rust MSVC 默认动态 CRT → 干净 Win10 上加载阶段静默失败。
+          # release 产物只允许 Windows 自带（inbox）DLL。规则见 docs/research/03 §5.1。
+          $bad = @()
+          Get-ChildItem target\release\*.exe | ForEach-Object {
+            $deps = & dumpbin /nologo /dependents $_.FullName
+            $hits = $deps | Select-String -Pattern 'VCRUNTIME|api-ms-win-crt|msvcp\d|concrt' 
+            if ($hits) { $bad += "$($_.Name): $($hits -join '; ')" }
+          }
+          if ($bad.Count -gt 0) {
+            Write-Error ("动态 CRT 依赖被检出（应为 +crt-static）：`n" + ($bad -join "`n"))
+            exit 1
+          }
+          Write-Host "OK: 所有 release exe 只依赖 inbox DLL"
+      - name: Version smoke (CLI)
+        shell: pwsh
+        run: |
+          .\target\release\whodunit.exe --types
+          .\target\release\whodunit.exe --listening | Select-Object -First 5

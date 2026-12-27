@@ -750,14 +750,31 @@ fn main() -> Result<(), cpui::Error> {
                 eprintln!("用法：whodunit --elevated-worker <scan|power> <arg> <outfile>");
                 return Ok(());
             }
+            // 提权 worker 自己启用 SeDebugPrivilege（ShellExecuteW runas 的 token 里它是“已禁用”的，
+            // 不启用就等于白提权 —— 实测「打不开」5780 vs 启用后的 ~2350）
+            let dbg = elevate::enable_debug_privilege();
             match kind {
                 "scan" => {
                     let rep = handles::find_holders(&arg);
                     let _ = handles::write_wire_file(&rep, &out);
+                    let _ = dbg;
                 }
                 "power" => {
                     let p = power::report();
                     let _ = std::fs::write(&out, power::wire_text(&p));
+                }
+                "whoami" => {
+                    // 诊断用：把提权 worker 的 token 权限/完整性级别写进 outfile
+                    let mut txt = String::new();
+                    if let Ok(o) = std::process::Command::new("whoami").args(["/priv"]).output() {
+                        txt.push_str(&String::from_utf8_lossy(&o.stdout));
+                    }
+                    txt.push_str("---groups---
+");
+                    if let Ok(o) = std::process::Command::new("whoami").args(["/groups"]).output() {
+                        txt.push_str(&String::from_utf8_lossy(&o.stdout));
+                    }
+                    let _ = std::fs::write(&out, txt);
                 }
                 _ => eprintln!("未知 worker 类型：{kind}"),
             }
@@ -778,6 +795,17 @@ fn main() -> Result<(), cpui::Error> {
                 }
             } else {
                 eprintln!("用法：whodunit --elevated-scan <path>");
+            }
+            return Ok(());
+        }
+        Some("--elevated-whoami") => {
+            let out = elevate::temp_outfile("whoami");
+            match elevate::run_elevated_worker("whoami", "", &out) {
+                Ok(()) => match elevate::wait_for_outfile(&out, 90_000) {
+                    Ok(text) => println!("{text}"),
+                    Err(e) => println!("{e}"),
+                },
+                Err(e) => println!("{e}"),
             }
             return Ok(());
         }

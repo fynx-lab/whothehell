@@ -8,7 +8,10 @@
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, TokenElevation, LUID_AND_ATTRIBUTES,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -17,6 +20,50 @@ fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
     v.push(0);
     v
+}
+
+/// 启用 SeDebugPrivilege（+ SeBackupPrivilege / SeRestorePrivilege，若有）。
+///
+/// **这是 2026-12-27 查出来的关键差异**： 拉起的提权进程里
+///  是 **已启用** 的，于是  能打开多得多的进程
+/// （「打不开」从 ~6000 降到 ~2350）；而  直接拉起的提权进程里它是 **已禁用**
+/// （同样 ELEVATED，但「打不开」只降到 ~5780）。→ 我们的提权 worker 必须自己启用它。
+/// 只在已提权时调用；失败无害（返回 false）。
+pub fn enable_debug_privilege() -> bool {
+    if !is_elevated() {
+        return false;
+    }
+    let mut ok_all = false;
+    for name in ["SeDebugPrivilege", "SeBackupPrivilege", "SeRestorePrivilege"] {
+        unsafe {
+            let mut tok = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &mut tok).is_err() {
+                continue;
+            }
+            let wname = wide(name);
+            let mut luid = windows::Win32::Foundation::LUID::default();
+            let looked = LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(wname.as_ptr()), &mut luid).is_ok();
+            if looked {
+                let tp = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+                };
+                let r = AdjustTokenPrivileges(
+                    tok,
+                    false,
+                    Some(&tp as *const TOKEN_PRIVILEGES),
+                    std::mem::size_of::<TOKEN_PRIVILEGES>() as u32,
+                    None,
+                    None,
+                );
+                if r.is_ok() && name == "SeDebugPrivilege" {
+                    ok_all = true;
+                }
+            }
+            let _ = CloseHandle(tok);
+        }
+    }
+    ok_all
 }
 
 /// 当前进程是否已提权

@@ -195,9 +195,37 @@ whodunit --elevated-scan <锁住的 s01 样本>
 - 提权后 `denied` 清空、45 返回真实的请求（含 kernel/驱动类型与进程类型）——与 12-26 提权对照结果一致（当天 ChatGPT Electron + powershell S6 样本）。
 - 提权 worker 自报 `ELEVATED 1`，确认真的在提权上下文里跑。
 
-### 一个待复核的疑点
+### 提权降幅疑点 —— **已解决（2026-12-27）**：得自己启用 SeDebugPrivilege
 
-`--elevated-scan` 的「打不开」只从非提权的 **6080 → 5754**（只降 ~5%），而 12-26 那次提权对照是 **5979 → 2235**（降 63%）。两次都是高完整性进程，不确定差异来自机器状态还是提权方式（`Start-Process -Verb RunAs` 的 PowerShell vs `ShellExecuteW runas`）。**待做**：同一会话里用两种方式各跑一遍同路径对比，确定“以管理员重扫到底能多看到多少”。
+**现象**：`--elevated-scan`（ShellExecuteW runas）的「打不开」只从非提权的 **6080 → 5754**（降 5%），
+而同一天用 `Start-Process -Verb RunAs powershell` 拉起的提权进程跑的是 **5979 → 2235**（降 63%），
+两边都自报 ELEVATED=High IL。
+
+**排查**：把两种提权进程的 `whoami /priv` 对比（`whodunit --elevated-whoami` vs `spikes/samples/spawn-whoami-ps.ps1`）：
+
+| | ShellExecuteW runas 的我们 | Start-Process -Verb RunAs 的 PowerShell |
+|---|---|---|
+| Mandatory Label | High | High |
+| **SeDebugPrivilege** | **已禁用** | **已启用** |
+
+→ 提权本身没问题，差的是 **SeDebugPrivilege 有没有启用**（提权 token 默认把它放在“已禁用”状态；
+PowerShell 那个上下文把它启用了，我们直接 ShellExecuteW 的没有）。
+
+**修复**：`elevate::enable_debug_privilege()`（`LookupPrivilegeValueW` + `AdjustTokenPrivileges`，
+顺带 SeBackup/SeRestore），在 `--elevated-worker` 开头调用（只在已提权时生效）。
+
+**修复后实测（同一路径、同一时刻）**：
+
+| 方式 | 候选 | 打不开 | 耗时 |
+|---|---|---|---|
+| 非提权 `--scan` | 25 117 | **6 102** | 5.26 s |
+| `--elevated-scan`（worker 自启 SeDebug） | 25 242 | **2 401** | 5.73 s |
+
+→ 与 12-26 提权对照的 2 235 同一量级（剩下 ~2 400 是受保护进程 / PPL，提权也打不开）。
+→ **「以管理员重扫」的承诺数字更新：约 6 100 → 约 2 400**（而不是之前临时看到的 5 750）。
+
+> 教训：**“提权了” ≠ “什么都能打开”**。要动 Process 句柄的提权工具，必须显式启用 SeDebugPrivilege；
+> 而且这种差异只看 ELEVATED 标记是发现不了的，必须比对两种提权上下文的 token 权限。
 
 ### 还没做（C5 剩余）
 
