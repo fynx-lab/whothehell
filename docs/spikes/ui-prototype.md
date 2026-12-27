@@ -91,7 +91,42 @@ target\release\whodunit.exe
 | 深扫同时 GUI 内存 | WorkingSet **30.7 MB** / Private **8.4 MB**（初检后 28.0 / 6.1 → 深扫期间只多 ~3 MB） |
 | 窗口出现 | 449 ms |
 
-### 还没做的（M1 剩余）
+## 6. M3「谁占着这个端口」已接入（2026-12-27）
+
+![M3 端口卡片](img/ui-ports.png)
+
+`crates/core/src/ports.rs`：`GetExtendedTcpTable` / `GetExtendedUdpTable`（`OWNER_PID`，**IPv4 + IPv6**，TCP + UDP），免管理员。
+
+- **入口**：卡片里输端口号 → 点「查端口」（启动时可用 `--port <N>` 预填并自动查）。
+- **结果表**：协议/族、本地地址:端口、状态（LISTEN/ESTABLISHED/…）、PID、进程（Toolhelp 快照）。
+- **CLI**：`whodunit.exe --ports <port>`、`whodunit.exe --listening`（前 60 条）。
+- 没找到时如实写「没有进程占用（若你确定它起不来，可能是系统保留段 / Hyper-V / WinNAT —— 保留段诊断待接入）」。
+
+### 实测（Win11 26300，免提权）
+
+| 项 | 结果 |
+|---|---|
+| 样本 s10 监听 18083 | ✅ `TCP/v4 0.0.0.0:18083 LISTEN pid=71784 powershell.exe` |
+| 端口 135 | ✅ `TCP/v4 0.0.0.0:135 LISTEN svchost.exe` + `TCP/v6 :::135 LISTEN`（v4/v6 两张表都拿到了） |
+| `--listening` 抽样 | UDP/v4 0.0.0.0:53 svchost、UDP 172.28.64.1:67/68、UDP :::123（v6）… |
+| **意外收获：保留段** | 试 5199 时 `TcpListener.Start()` 报 `WSAEACCES`——查 `netsh int ipv4 show excludedportrange protocol=tcp`：**5199 落在 5141–5240（Hyper-V/WinNAT 保留段）**；而我们的工具此时只能说「没有进程占用」。→ **保留段诊断（F3 的差异化钩子）还没做**，已列待办 |
+
+### 还没做的（M3 剩余）
+
+- **保留段诊断**（`netsh int ipv4 show excludedportrange` 等价；怀疑端口在系统保留段时给结论，而不是「没有进程占用」）—— 实测已经建到现成例子（5199）。
+- **PID 4 / System 的端口**目前只写「System（内核驱动或 HTTP.sys）」占位，还没做 `GetOwnerModuleFromTcpEntry` / `netsh http show urlacl` 归因。
+- 进程**路径/命令行**（`QueryFullProcessImageName` + `NtQueryInformationProcess(ProcessCommandLine)`，部分需提权）未接。
+- 端口按状态过滤、按进程聚合、搜寻（现在只支持精确端口号）。
+
+---
+
+## 7. 其它 UI 改动
+
+- 整页包了 `ui.scroll().w_fill().h_fill()`：四张卡片总高度超过窗口时可滚动（**注意**：CPUI 的 `ui.scroll()` 不写 `.w_fill().h_fill()` 会塔缩成一片空白 —— 踩过一次）。
+- 命令行位置参数修正：`--port 18083` 的 `18083` 不再被当成「初始扫描目标」（早期会把 18083 当路径去扫，报 GetLastError=2）。
+- 截图工具：`spikes/samples/shot-scrolled.ps1`（启动后发 PgDn 滚到底再 PrintWindow 截图）。
+
+## 8. M1 剩余待办
 
 - ~~子进程隔离（plan D5）~~ ✅ 已做（见上）；~~进度~~ / ~~取消~~ ✅ 已做。
 - **拖入即扫只取了第一个文件**（多选拖入时其余只列路径，不排队扫）。

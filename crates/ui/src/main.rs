@@ -22,6 +22,7 @@ use cpui::{App, AppControl, Options, Style, Ui, Waker};
 
 use whodunit_core::audio::{self, Session};
 use whodunit_core::handles::{self, FindReport};
+use whodunit_core::ports::{self, PortEntry};
 use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,11 @@ struct Whodunit {
     /// 命令行传入的初始扫描目标（`whodunit.exe <path>`）
     initial_scan_target: Option<String>,
     initial_scan_started: bool,
+
+    // ---- M3 端口 ----
+    port_input: String,
+    port_report: Option<(u16, Vec<PortEntry>)>,
+    initial_port: Option<u16>,
 }
 
 impl Default for Whodunit {
@@ -76,6 +82,9 @@ impl Default for Whodunit {
             scan_cancel: None,
             initial_scan_target: None,
             initial_scan_started: false,
+            port_input: String::new(),
+            port_report: None,
+            initial_port: None,
         }
     }
 }
@@ -201,6 +210,11 @@ impl App for Whodunit {
         }
         self.drain_scan();
 
+        if let Some(p) = self.initial_port.take() {
+            self.port_input = p.to_string();
+            self.port_report = Some((p, ports::port_holders(p, None)));
+        }
+
         // ---- 4) 数据快照 ----
         let (sessions, timings, total_ms, over_budget, ep_active) = {
             let c = self.check.as_ref().expect("check 必然已初始化");
@@ -217,9 +231,12 @@ impl App for Whodunit {
         let mut toggle: Option<(u32, bool)> = None;
         let mut want_scan: Option<String> = None;
         let mut cancel_scan_clicked = false;
+        let mut want_port: Option<u16> = None;
+        let port_report = self.port_report.clone();
 
         // ---- 5) 界面 ----
-        ui.container(Style::column().p(20).gap(14).w_fill().h_fill()).children(|ui| {
+        ui.scroll().w_fill().h_fill().children(|ui| {
+        ui.container(Style::column().p(20).gap(14).w_fill()).children(|ui| {
             // 顶栏
             ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
                 ui.heading("Whodunit · 谁干的");
@@ -361,6 +378,47 @@ impl App for Whodunit {
                 }
             });
 
+            // 卡片 3：谁占着这个端口（M3）
+            ui.card().children(|ui| {
+                ui.heading("谁占着这个端口");
+                ui.text("TCP/UDP、IPv4/IPv6 全查（免管理员；进程路径/命令行归因需提权，本版未接）。")
+                    .text_sm()
+                    .muted();
+                ui.container(Style::row().gap(8).items_center().w_fill()).children(|ui| {
+                    ui.text_input(&mut self.port_input).placeholder("端口号，例如 5173 / 8080 / 445");
+                    if ui.button("查端口").primary().clicked() {
+                        if let Ok(p) = self.port_input.trim().parse::<u16>() {
+                            want_port = Some(p);
+                        }
+                    }
+                });
+                if let Some((p, entries)) = &port_report {
+                    if entries.is_empty() {
+                        ui.text(format!("端口 {p}：没有进程占用（若你确定它起不来，可能是系统保留段 / Hyper-V / WinNAT —— 保留段诊断待接入）。"))
+                            .text_sm();
+                    } else {
+                        ui.container(Style::row().gap(12).w_fill()).children(|ui| {
+                            ui.text("协议").text_sm().muted();
+                            ui.text("本地地址").text_sm().muted();
+                            ui.text("状态").text_sm().muted();
+                            ui.text("PID").text_sm().muted();
+                            ui.text("进程").text_sm().muted();
+                        });
+                        for e in entries {
+                            ui.key((e.proto, e.family, e.local_ip.clone(), e.pid), |ui| {
+                                ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
+                                    ui.text(format!("{}/{}", e.proto, e.family)).mono();
+                                    ui.text(format!("{}:{}", e.local_ip, e.local_port)).mono();
+                                    ui.text(e.state).text_sm();
+                                    ui.text(format!("{}", e.pid)).mono();
+                                    ui.text(e.process.clone()).font_medium();
+                                });
+                            });
+                        }
+                    }
+                }
+            });
+
             // 卡片 3：初检明细（证明 300 ms 预算）
             ui.card().children(|ui| {
                 ui.heading("初检明细（预算 300 ms）");
@@ -369,10 +427,15 @@ impl App for Whodunit {
                 }
             });
         });
+        });
 
         // ---- 6) 动作（在闭包外做，避免 &mut self 冲突）----
         if cancel_scan_clicked {
             self.cancel_scan();
+        }
+        if let Some(p) = want_port {
+            self.port_report = Some((p, ports::port_holders(p, None)));
+            ui.request_repaint();
         }
         if let Some(t) = want_scan {
             let waker = ui.waker();
@@ -482,9 +545,47 @@ fn main() -> Result<(), cpui::Error> {
             println!("{:?}", handles::type_index_info());
             return Ok(());
         }
+        Some("--ports") => {
+            if let Some(p) = args.get(1).and_then(|v| v.parse::<u16>().ok()) {
+                let entries = ports::port_holders(p, None);
+                if entries.is_empty() {
+                    println!("端口 {p}: 没有进程占用");
+                } else {
+                    for e in entries {
+                        println!("{}/{} {}:{} {} pid={} {}", e.proto, e.family, e.local_ip, e.local_port, e.state, e.pid, e.process);
+                    }
+                }
+            } else {
+                eprintln!("用法：whodunit --ports <port>");
+            }
+            return Ok(());
+        }
+        Some("--listening") => {
+            for e in ports::listening().into_iter().take(60) {
+                println!("{}/{} {}:{} {} pid={} {}", e.proto, e.family, e.local_ip, e.local_port, e.state, e.pid, e.process);
+            }
+            return Ok(());
+        }
         _ => {}
     }
-    let initial_target = args.into_iter().find(|a| !a.starts_with("--"));
+    // 位置参数 = 第一个既不是 --flag、也不是 --flag 的取值的参数
+    let mut initial_target: Option<String> = None;
+    let mut skip_next = false;
+    for a in &args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--port" || a == "--cancel-ms" || a == "--scan" || a == "--scan-worker" {
+            skip_next = true;
+            continue;
+        }
+        if a.starts_with("--") {
+            continue;
+        }
+        initial_target = Some(a.clone());
+        break;
+    }
     let options = Options {
         title: "Whodunit · 谁干的".into(),
         size: (860.0, 760.0),
@@ -494,5 +595,8 @@ fn main() -> Result<(), cpui::Error> {
     };
     let mut app = Whodunit::default();
     app.initial_scan_target = initial_target;
+    if let Some(pos) = args.iter().position(|a| a == "--port") {
+        app.initial_port = args.get(pos + 1).and_then(|v| v.parse().ok());
+    }
     cpui::run(options, app)
 }

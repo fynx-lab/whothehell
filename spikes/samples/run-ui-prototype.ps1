@@ -5,7 +5,8 @@ param(
     [string]$Exe = 'D:\Side\whodunit\target\release\whodunit.exe',
     [string]$Shot = 'D:\Side\whodunit\spikes\tmp\whodunit-ui.png',
     [string]$Target = '',
-    [int]$WaitMs = 2500
+    [int]$WaitMs = 2500,
+    [string]$Extra = ''
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -21,8 +22,12 @@ public static class W32 {
 }
 "@
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-if ($Target -ne '') {
+if ($Target -ne '' -and $Extra -ne '') {
+    $p = Start-Process -FilePath $Exe -ArgumentList @($Target, $Extra) -PassThru
+} elseif ($Target -ne '') {
     $p = Start-Process -FilePath $Exe -ArgumentList @($Target) -PassThru
+} elseif ($Extra -ne '') {
+    $p = Start-Process -FilePath $Exe -ArgumentList @($Extra) -PassThru
 } else {
     $p = Start-Process -FilePath $Exe -PassThru
 }

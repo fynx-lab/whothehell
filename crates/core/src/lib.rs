@@ -11,5 +11,6 @@
 
 pub mod audio;
 pub mod handles;
+pub mod ports;
 pub mod probe;
 pub mod process;
