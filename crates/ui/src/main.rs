@@ -13,7 +13,9 @@
 #![allow(non_snake_case)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::{App, AppControl, Options, Style, Ui, Waker};
@@ -21,6 +23,12 @@ use cpui::{App, AppControl, Options, Style, Ui, Waker};
 use whodunit_core::audio::{self, Session};
 use whodunit_core::handles::{self, FindReport};
 use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
+
+#[derive(Clone, Debug)]
+enum ScanEvent {
+    Progress(usize, usize),
+    Done(FindReport),
+}
 
 struct Whodunit {
     check: Option<QuickCheck>,
@@ -38,8 +46,10 @@ struct Whodunit {
     scan_started: Option<Instant>,
     scan_target: String,
     scan_report: Option<FindReport>,
-    scan_tx: Sender<FindReport>,
-    scan_rx: Receiver<FindReport>,
+    scan_tx: Sender<ScanEvent>,
+    scan_rx: Receiver<ScanEvent>,
+    scan_progress: (usize, usize),
+    scan_cancel: Option<Arc<AtomicBool>>,
     /// 命令行传入的初始扫描目标（`whodunit.exe <path>`）
     initial_scan_target: Option<String>,
     initial_scan_started: bool,
@@ -62,6 +72,8 @@ impl Default for Whodunit {
             scan_report: None,
             scan_tx,
             scan_rx,
+            scan_progress: (0, 0),
+            scan_cancel: None,
             initial_scan_target: None,
             initial_scan_started: false,
         }
@@ -83,24 +95,47 @@ impl Whodunit {
         self.check = Some(c);
     }
 
-    /// 启动一次句柄深扫（后台线程；完成后通过 self.scan_tx 送回，由 Waker 唤醒重绘）
+    /// 启动一次句柄深扫：**子进程隔离**（plan D5）—— 跑 whodunit.exe --scan-worker <path>，
+    /// 可取消（kill 子进程）、带进度、崩溃不传染。后台线程读子进程输出并通过 Waker 唤醒重绘。
     fn start_scan(&mut self, target: String, waker: Waker) {
         self.scan_target = target.clone();
         self.scan_report = None;
         self.scan_pending = true;
+        self.scan_progress = (0, 0);
         self.scan_started = Some(Instant::now());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.scan_cancel = Some(cancel.clone());
         let tx = self.scan_tx.clone();
         std::thread::spawn(move || {
-            let rep = handles::find_holders(&target);
-            let _ = tx.send(rep);
+            let mut last_wake = Instant::now();
+            let rep = handles::find_holders_subprocess(&target, &cancel, &mut |done, total| {
+                let _ = tx.send(ScanEvent::Progress(done, total));
+                if last_wake.elapsed() >= Duration::from_millis(120) {
+                    waker.wake();
+                    last_wake = Instant::now();
+                }
+            });
+            let _ = tx.send(ScanEvent::Done(rep));
             waker.wake();
         });
     }
 
+    fn cancel_scan(&mut self) {
+        if let Some(c) = &self.scan_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn drain_scan(&mut self) {
-        while let Ok(rep) = self.scan_rx.try_recv() {
-            self.scan_report = Some(rep);
-            self.scan_pending = false;
+        while let Ok(ev) = self.scan_rx.try_recv() {
+            match ev {
+                ScanEvent::Progress(done, total) => self.scan_progress = (done, total),
+                ScanEvent::Done(rep) => {
+                    self.scan_report = Some(rep);
+                    self.scan_pending = false;
+                    self.scan_cancel = None;
+                }
+            }
         }
     }
 }
@@ -178,8 +213,10 @@ impl App for Whodunit {
         let scan_target = self.scan_target.clone();
         let scan_pending = self.scan_pending;
         let scan_elapsed = self.scan_started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        let scan_progress = self.scan_progress;
         let mut toggle: Option<(u32, bool)> = None;
         let mut want_scan: Option<String> = None;
+        let mut cancel_scan_clicked = false;
 
         // ---- 5) 界面 ----
         ui.container(Style::column().p(20).gap(14).w_fill().h_fill()).children(|ui| {
@@ -250,7 +287,14 @@ impl App for Whodunit {
                 });
 
                 if scan_pending {
-                    ui.text(format!("正在深扫 {} …（已等 {:.1} s）", scan_target, scan_elapsed)).text_sm();
+                    let (done, total) = scan_progress;
+                    let pct = if total > 0 { 100.0 * done as f32 / total as f32 } else { 0.0 };
+                    ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                        ui.text(format!("正在深扫 {} …（已等 {:.1} s，进度 {:.0}%：{done}/{total} 句柄，子进程隔离）", scan_target, scan_elapsed, pct)).text_sm();
+                        if ui.button("取消").clicked() {
+                            cancel_scan_clicked = true;
+                        }
+                    });
                 }
 
                 if let Some(rep) = &scan_report {
@@ -327,6 +371,9 @@ impl App for Whodunit {
         });
 
         // ---- 6) 动作（在闭包外做，避免 &mut self 冲突）----
+        if cancel_scan_clicked {
+            self.cancel_scan();
+        }
         if let Some(t) = want_scan {
             let waker = ui.waker();
             self.start_scan(t, waker);
@@ -370,8 +417,14 @@ impl App for Whodunit {
 fn print_report(rep: &FindReport) {
     println!("目标   : {}", rep.target);
     println!("FileId : {}", rep.file_id);
+    if rep.cancelled {
+        println!("状态   : 已取消（子进程被 kill）");
+    }
     if let Some(e) = &rep.error {
         println!("错误   : {e}");
+        if rep.cancelled {
+            println!("统计   : 候选 {} · 已扫到 {} 句柄 · {:.0} ms", rep.candidates, rep.candidates, rep.elapsed_ms);
+        }
         return;
     }
     if rep.holders.is_empty() {
@@ -394,11 +447,34 @@ fn main() -> Result<(), cpui::Error> {
     audio::com_init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
+        Some("--scan-worker") => {
+            if let Some(p) = args.get(1) {
+                handles::run_scan_worker(p);
+            }
+            return Ok(());
+        }
         Some("--scan") => {
             if let Some(p) = args.get(1) {
-                print_report(&handles::find_holders(p));
+                // 与 GUI 同一条路：子进程隔离；--cancel-ms N 用于验证取消
+                let cancel = Arc::new(AtomicBool::new(false));
+                if let Some(pos) = args.iter().position(|a| a == "--cancel-ms") {
+                    let ms: u64 = args.get(pos + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let c = cancel.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(ms));
+                        c.store(true, Ordering::SeqCst);
+                    });
+                }
+                let mut last = Instant::now();
+                let rep = handles::find_holders_subprocess(p, &cancel, &mut |done, total| {
+                    if last.elapsed() >= Duration::from_millis(400) {
+                        println!("  …进度 {done}/{total}");
+                        last = Instant::now();
+                    }
+                });
+                print_report(&rep);
             } else {
-                eprintln!("用法：whodunit --scan <path>");
+                eprintln!("用法：whodunit --scan <path> [--cancel-ms N]");
             }
             return Ok(());
         }

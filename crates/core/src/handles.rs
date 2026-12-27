@@ -192,6 +192,8 @@ pub struct FindReport {
     pub timeout_samples: Vec<(u32, String, usize, u32)>,
     pub elapsed_ms: f64,
     pub error: Option<String>,
+    /// 被用户取消（子进程被 kill）
+    pub cancelled: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +436,11 @@ impl Drop for ProcHandles {
 
 /// 找出「谁占着这个文件 / 文件夹」。返回的报告自带统计（含“结果可能不全”的依据）。
 pub fn find_holders(target: &str) -> FindReport {
+    find_holders_progress(target, &mut |_, _| {})
+}
+
+/// 同 []，但每扫过 ~1000 个候选回调一次进度 
+pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize)) -> FindReport {
     let start = Instant::now();
     let mut rep = FindReport { target: target.to_string(), ..Default::default() };
 
@@ -466,7 +473,13 @@ pub fn find_holders(target: &str) -> FindReport {
     let mut skip_pids: HashSet<u32> = HashSet::new();
     let mut name_cache_q = Probe::new(); // 取名用单独探测（不影响 find 的超时判定）
 
+    let total = entries.len();
+    let mut seen = 0usize;
     for e in &entries {
+        seen += 1;
+        if seen % 1000 == 0 {
+            progress(seen, total);
+        }
         if e.ObjectTypeIndex != file_idx {
             continue;
         }
@@ -550,4 +563,179 @@ pub fn type_index_info() -> TypeIndexInfo {
         file_index: map.into_iter().find(|(_, v)| v == "File").map(|(k, _)| k),
         handles_total: entries.len(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 子进程隔离（plan D5）：父进程把「扫哪个路径」交给 ，
+// 读它的 stdout（行协议），可取消（kill 子进程）、带进度、崩溃不传染。
+// 线程版（find_holders）保留： 的单元测试与将来 CLI 直接用。
+// ---------------------------------------------------------------------------
+
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
+
+/// 父进程侧：跑一次子进程深扫。
+/// - ：置 true → 立即 kill 子进程，返回  的报告；
+/// - ：子进程的第 1000/2000/… 个句柄进度。
+pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mut dyn FnMut(usize, usize)) -> FindReport {
+    let start = Instant::now();
+    let mut rep = FindReport { target: path.to_string(), ..Default::default() };
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            rep.error = Some(format!("拿不到自身 exe 路径：{e}"));
+            return rep;
+        }
+    };
+    let mut child = match std::process::Command::new(&exe)
+        .arg("--scan-worker")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            rep.error = Some(format!("起子进程失败：{e}"));
+            return rep;
+        }
+    };
+    let stdout = child.stdout.take();
+    let (line_tx, line_rx) = std_mpsc::channel::<String>();
+    if let Some(out) = stdout {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines().map_while(|l| l.ok()) {
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let apply = |line: &str, rep: &mut FindReport| -> bool {
+        let mut it = line.split('\t');
+        match it.next() {
+            Some("TARGET") => rep.target = it.next().unwrap_or("").to_string(),
+            Some("FILEID") => rep.file_id = it.next().unwrap_or("").to_string(),
+            Some("ERROR") => rep.error = Some(it.next().unwrap_or("").to_string()),
+            Some("HOLDER") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let process = it.next().unwrap_or("").to_string();
+                let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let object_name = it.next().unwrap_or("").to_string();
+                rep.holders.push(Holder { pid, process, handle, access, object_name });
+            }
+            Some("TIMEOUT") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let name = it.next().unwrap_or("").to_string();
+                let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                rep.timeout_samples.push((pid, name, handle, access));
+            }
+            Some("STATS") => {
+                let mut n = || it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                rep.candidates = n();
+                let _hits = n();
+                rep.open_failed = n();
+                rep.dup_failed = n();
+                rep.timeouts = n();
+                rep.circuit_pids = n();
+                rep.circuit_skipped = n();
+                rep.elapsed_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    };
+    let mut finished = false;
+    let mut killed_by_cancel = false;
+    loop {
+        // 先把已到的行都吃掉
+        while let Ok(line) = line_rx.try_recv() {
+            if let Some(rest) = line.strip_prefix("PROGRESS ") {
+                let mut p = rest.split(' ');
+                let done = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let total = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                on_progress(done, total);
+            } else if apply(&line, &mut rep) {
+                finished = true;
+            }
+        }
+        if cancel.load(Ordering::SeqCst) && !finished {
+            let _ = child.kill();
+            killed_by_cancel = true;
+            // 收尸
+            let _ = child.wait();
+            while let Ok(line) = line_rx.try_recv() {
+                let _ = apply(&line, &mut rep);
+            }
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                // 子进程退出了，把剩余行吃完
+                while let Ok(line) = line_rx.try_recv() {
+                    if let Some(rest) = line.strip_prefix("PROGRESS ") {
+                        let mut p = rest.split(' ');
+                        let done = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let total = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        on_progress(done, total);
+                    } else {
+                        let _ = apply(&line, &mut rep);
+                    }
+                }
+                // 读线程可能还没把最后几行递过来，给它一点点收尾时间
+                std::thread::sleep(Duration::from_millis(20));
+                while let Ok(line) = line_rx.try_recv() {
+                    let _ = apply(&line, &mut rep);
+                }
+                break;
+            }
+            _ => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    if killed_by_cancel {
+        rep.cancelled = true;
+        if rep.error.is_none() {
+            rep.error = Some("已取消".into());
+        }
+    } else if !finished && rep.error.is_none() {
+        rep.error = Some("子进程没有给出 STATS（可能崩溃）".into());
+    }
+    if rep.elapsed_ms == 0.0 {
+        rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    }
+    rep
+}
+
+/// 子进程侧（）：跑深扫并把结果按行协议写到 stdout。
+pub fn run_scan_worker(path: &str) {
+    use std::io::Write;
+    let out = std::io::stdout();
+    let mut w = out.lock();
+    let rep = find_holders_progress(path, &mut |done, total| {
+        let _ = writeln!(w, "PROGRESS {done} {total}");
+        let _ = w.flush();
+    });
+    let _ = writeln!(w, "TARGET	{}", rep.target);
+    let _ = writeln!(w, "FILEID	{}", rep.file_id);
+    if let Some(e) = &rep.error {
+        let _ = writeln!(w, "ERROR	{}", e.replace('\t', " ").replace('\n', " "));
+    }
+    for h in &rep.holders {
+        let _ = writeln!(w, "HOLDER	{}	{}	{:#x}	{:#x}	{}", h.pid, h.process.replace('\t', " "), h.handle, h.access, h.object_name.replace('\t', " "));
+    }
+    for (pid, name, handle, access) in &rep.timeout_samples {
+        let _ = writeln!(w, "TIMEOUT	{}	{}	{:#x}	{:#x}", pid, name.replace('\t', " "), handle, access);
+    }
+    let _ = writeln!(
+        w,
+        "STATS	{}	{}	{}	{}	{}	{}	{}	{:.3}",
+        rep.candidates, rep.holders.len(), rep.open_failed, rep.dup_failed, rep.timeouts, rep.circuit_pids, rep.circuit_skipped, rep.elapsed_ms
+    );
+    let _ = w.flush();
 }
