@@ -190,6 +190,8 @@ pub struct FindReport {
     pub circuit_skipped: usize,
     /// 被熔断（跳过）的 PID 与它触发超时的样本，UI 要如实提示「这些进程的句柄没查完」
     pub timeout_samples: Vec<(u32, String, usize, u32)>,
+    /// 打不开的进程示例（去重，最多 12 个）：(pid, 进程名)
+    pub open_failed_pids: Vec<(u32, String)>,
     pub elapsed_ms: f64,
     pub error: Option<String>,
     /// 被用户取消（子进程被 kill）
@@ -475,6 +477,7 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
 
     let total = entries.len();
     let mut seen = 0usize;
+    let mut open_failed_seen: HashSet<u32> = HashSet::new();
     for e in &entries {
         seen += 1;
         if seen % 1000 == 0 {
@@ -497,6 +500,9 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
             None => {
                 if procs.open(pid).is_none() {
                     rep.open_failed += 1;
+                    if open_failed_seen.insert(pid) && rep.open_failed_pids.len() < 12 {
+                        rep.open_failed_pids.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into())));
+                    }
                 } else {
                     rep.dup_failed += 1;
                 }
@@ -653,6 +659,8 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
     };
     let mut finished = false;
     let mut killed_by_cancel = false;
+    let mut killed_by_timeout = false;
+    const HARD_TIMEOUT: Duration = Duration::from_secs(15);
     loop {
         // 先把已到的行都吃掉
         while let Ok(line) = line_rx.try_recv() {
@@ -665,9 +673,13 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
                 finished = true;
             }
         }
-        if cancel.load(Ordering::SeqCst) && !finished {
+        if (!finished && start.elapsed() > HARD_TIMEOUT) || (cancel.load(Ordering::SeqCst) && !finished) {
             let _ = child.kill();
-            killed_by_cancel = true;
+            if cancel.load(Ordering::SeqCst) && !finished {
+                killed_by_cancel = true;
+            } else {
+                killed_by_timeout = true;
+            }
             // 收尸
             let _ = child.wait();
             while let Ok(line) = line_rx.try_recv() {
@@ -702,6 +714,10 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
         rep.cancelled = true;
         if rep.error.is_none() {
             rep.error = Some("已取消".into());
+        }
+    } else if killed_by_timeout {
+        if rep.error.is_none() {
+            rep.error = Some("整体超时 15 s，已终止子进程（结果不全）".into());
         }
     } else if !finished && rep.error.is_none() {
         rep.error = Some("子进程没有给出 STATS（可能崩溃）".into());

@@ -109,11 +109,20 @@ target\release\whodunit.exe
 | 样本 s10 监听 18083 | ✅ `TCP/v4 0.0.0.0:18083 LISTEN pid=71784 powershell.exe` |
 | 端口 135 | ✅ `TCP/v4 0.0.0.0:135 LISTEN svchost.exe` + `TCP/v6 :::135 LISTEN`（v4/v6 两张表都拿到了） |
 | `--listening` 抽样 | UDP/v4 0.0.0.0:53 svchost、UDP 172.28.64.1:67/68、UDP :::123（v6）… |
-| **意外收获：保留段** | 试 5199 时 `TcpListener.Start()` 报 `WSAEACCES`——查 `netsh int ipv4 show excludedportrange protocol=tcp`：**5199 落在 5141–5240（Hyper-V/WinNAT 保留段）**；而我们的工具此时只能说「没有进程占用」。→ **保留段诊断（F3 的差异化钩子）还没做**，已列待办 |
+| **意外收获：保留段** | 试 5199 时 `TcpListener.Start()` 报 `WSAEACCES`——查 `netsh int ipv4 show excludedportrange protocol=tcp`：**5199 落在 5141–5240（Hyper-V/WinNAT 保留段）** → **保留段诊断已接入**（见下） |
+
+### 保留段诊断（已做，2026-12-27）
+
+![保留段诊断](img/ui-reserved-port.png)
+
+- `ports::excluded_ranges()`：跑 `netsh int ipv4|ipv6 show excludedportrange protocol=tcp|udp` 四张表（免管理员；只解析数字列，不依赖本地化文案）；`reserved_for_port(port)` 判定命中。
+- 端口没进程占用时，卡片自动查保留段：命中 → 「端口 5199 落在系统保留段：tcp/v4 5141-5240 —— 没有进程占用，这就是它起不来的原因（Hyper-V / WinNAT 等）；改端口或 netsh 释放」；不命中 → 「也不在系统保留段（可能是瞬时占用 / 防火墙 / 服务没起来）」。
+- CLI：`whodunit.exe --excluded` 列出全量保留段；`--ports <port>` 也带保留段结论。
+- **踩到的坑**：`netsh` 的参数必须是**单个 token** `protocol=tcp`；传 `protocol` `tcp` 两个参数会直接报「参数错误」（exit 1）—— 起初 `--excluded` 空输出就是这个原因。
 
 ### 还没做的（M3 剩余）
 
-- **保留段诊断**（`netsh int ipv4 show excludedportrange` 等价；怀疑端口在系统保留段时给结论，而不是「没有进程占用」）—— 实测已经建到现成例子（5199）。
+- ~~保留段诊断~~ ✅ 已做（见上）。
 - **PID 4 / System 的端口**目前只写「System（内核驱动或 HTTP.sys）」占位，还没做 `GetOwnerModuleFromTcpEntry` / `netsh http show urlacl` 归因。
 - 进程**路径/命令行**（`QueryFullProcessImageName` + `NtQueryInformationProcess(ProcessCommandLine)`，部分需提权）未接。
 - 端口按状态过滤、按进程聚合、搜寻（现在只支持精确端口号）。
@@ -163,7 +172,7 @@ elapsed: 560–1415 ms
 
 - ~~子进程隔离（plan D5）~~ ✅ 已做（见上）；~~进度~~ / ~~取消~~ ✅ 已做。
 - **拖入即扫只取了第一个文件**（多选拖入时其余只列路径，不排队扫）。
-- `open_failed` 的**具体进程名单**（哪些进程打不开）还没列出，只给了数量。
+- ~~`open_failed` 具体名单~~ ✅ 2026-12-27 已加（最多 12 个 PID+进程名示例，在「结果可能不全」提示里展示）。
 - 还没做“以管理员重扫”按钮（需提权流程）。
-- 子进程还没加**整体超时**（现在靠取消按钮 + 50 ms 探针超时；若子进程整个挂死，父进程循环会一直等 —— 下一步加 15 s 硬上限自动 kill）。
+- ~~子进程整体超时~~ ✅ 2026-12-27 已加：`find_holders_subprocess` 有 **15 s 硬上限**，超时 kill 子进程并报「整体超时 15 s，已终止子进程（结果不全）」。
 

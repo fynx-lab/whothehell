@@ -374,9 +374,14 @@ impl App for Whodunit {
                         .text_sm()
                         .muted();
                         if rep.open_failed > 0 {
-                            ui.text("⚠ 结果可能不全：有句柄属于当前权限打不开的进程 —— 以管理员重跑可看到更多。")
-                                .text_sm()
-                                .muted();
+                            let who: Vec<String> = rep.open_failed_pids.iter().take(8).map(|(pid, name)| format!("{name}(PID {pid})")).collect();
+                            ui.text(format!(
+                                "⚠ 结果可能不全：有 {} 个句柄属于当前权限打不开的进程（示例：{}）—— 以管理员重跑可看到更多。",
+                                rep.open_failed,
+                                who.join("、")
+                            ))
+                            .text_sm()
+                            .muted();
                         }
                         if rep.timeouts > 0 {
                             let who: Vec<String> = rep
@@ -417,8 +422,19 @@ impl App for Whodunit {
                 });
                 if let Some((p, entries)) = &port_report {
                     if entries.is_empty() {
-                        ui.text(format!("端口 {p}：没有进程占用（若你确定它起不来，可能是系统保留段 / Hyper-V / WinNAT —— 保留段诊断待接入）。"))
-                            .text_sm();
+                        let hit = ports::reserved_for_port(*p);
+                        if hit.is_empty() {
+                            ui.text(format!("端口 {p}：没有进程占用，也不在系统保留段（可能是瞬时占用 / 被防火墙拦截 / 服务没起来）。")).text_sm();
+                        } else {
+                            for r in &hit {
+                                ui.text(format!(
+                                    "端口 {p} 落在系统保留段：{}/{} {}-{}{} —— 没有进程占用，这就是它起不来的原因（Hyper-V / WinNAT 等）；改端口或 netsh 释放。",
+                                    r.proto, r.family, r.start, r.end, if r.system_managed { "（系统管理段 *）" } else { "" }
+                                ))
+                                .text_sm()
+                                .font_medium();
+                            }
+                        }
                     } else {
                         ui.container(Style::row().gap(12).w_fill()).children(|ui| {
                             ui.text("协议").text_sm().muted();
@@ -648,7 +664,14 @@ fn main() -> Result<(), cpui::Error> {
             if let Some(p) = args.get(1).and_then(|v| v.parse::<u16>().ok()) {
                 let entries = ports::port_holders(p, None);
                 if entries.is_empty() {
-                    println!("端口 {p}: 没有进程占用");
+                    let hit = ports::reserved_for_port(p);
+                    if hit.is_empty() {
+                        println!("端口 {p}: 没有进程占用，也不在系统保留段");
+                    } else {
+                        for r in hit {
+                            println!("端口 {p}: 没有进程占用，但在系统保留段 {}/{} {}-{} {}", r.proto, r.family, r.start, r.end, if r.system_managed { "(*)" } else { "" });
+                        }
+                    }
                 } else {
                     for e in entries {
                         println!("{}/{} {}:{} {} pid={} {}", e.proto, e.family, e.local_ip, e.local_port, e.state, e.pid, e.process);
@@ -656,6 +679,12 @@ fn main() -> Result<(), cpui::Error> {
                 }
             } else {
                 eprintln!("用法：whodunit --ports <port>");
+            }
+            return Ok(());
+        }
+        Some("--excluded") => {
+            for r in ports::excluded_ranges() {
+                println!("{}/{} {}-{}{}", r.proto, r.family, r.start, r.end, if r.system_managed { "  *" } else { "" });
             }
             return Ok(());
         }

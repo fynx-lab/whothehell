@@ -196,3 +196,62 @@ pub fn listening() -> Vec<PortEntry> {
     v.sort_by_key(|e| e.local_port);
     v
 }
+
+// ---------------------------------------------------------------------------
+// 保留段诊断（F3 的差异化钩子）：端口没人占但起不来 → 查「系统保留端口段」
+// 数据源：netsh int ipv4|ipv6 show excludedportrange protocol=tcp|udp（免管理员可跑；解析数字，不依赖本地化文案）
+// 实测样例：5199 落在 5141–5240（Hyper-V/WinNAT），netsh 行尾带 * 的是系统管理段
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct ReservedRange {
+    pub proto: &'static str,
+    pub family: &'static str,
+    pub start: u16,
+    pub end: u16,
+    /// netsh 行尾的 （系统 / Hyper-V / WinNAT 管理的段）
+    pub system_managed: bool,
+}
+
+fn parse_excluded(text: &str, proto: &'static str, family: &'static str, out: &mut Vec<ReservedRange>) {
+    for line in text.lines() {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.len() < 2 {
+            continue;
+        }
+        let (Ok(a), Ok(b)) = (toks[0].parse::<u16>(), toks[1].parse::<u16>()) else { continue };
+        // 过滤掉只含单个数字的表头/统计行：必须第二列也是数字
+        if a == 0 && b == 0 {
+            continue;
+        }
+        let system_managed = toks.iter().any(|t| *t == "*");
+        out.push(ReservedRange { proto, family, start: a.min(b), end: a.max(b), system_managed });
+    }
+}
+
+/// 所有系统保留端口段（IPv4/IPv6 × TCP/UDP）
+pub fn excluded_ranges() -> Vec<ReservedRange> {
+    let mut out = Vec::new();
+    for (family, fam_arg) in [("v4", "ipv4"), ("v6", "ipv6")] {
+        for (proto, proto_arg) in [("tcp", "tcp"), ("udp", "udp")] {
+            // 注意：netsh 要的是单个 token "protocol=tcp"（分成两个参数会报「参数错误」）
+            let proto_opt = format!("protocol={proto_arg}");
+            let ok = std::process::Command::new("netsh")
+                .args(["int", fam_arg, "show", "excludedportrange", &proto_opt])
+                .output();
+            if let Ok(o) = ok {
+                let text = String::from_utf8_lossy(&o.stdout);
+                parse_excluded(&text, proto, family, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// 某端口是否落在保留段里（返回命中的段，空 = 不在保留段）
+pub fn reserved_for_port(port: u16) -> Vec<ReservedRange> {
+    excluded_ranges()
+        .into_iter()
+        .filter(|r| port >= r.start && port <= r.end)
+        .collect()
+}
