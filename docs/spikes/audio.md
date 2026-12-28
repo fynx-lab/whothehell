@@ -77,7 +77,7 @@
 
 ## 4. 还没做的（退出条件未满足部分）
 
-- [ ] **多活动输出并存**：本机同时只有 2 个 ACTIVE render（Realtek + ToDesk 虚拟声卡），**HDMI / 蓝牙耳机要插上才能验**（本机有 1 副 UNPLUGGED 的 Redmi Buds 3 和若干 NOTPRESENT 的 HDMI/显示器端点）—— 需要插设备。
+- [x] **多活动输出并存（2026-12-27 用户实测通过）**：插上耳机后活动 render 端点从 2 个变成 **3 个**（Speakers (ToDesk Virtual Audio) / Speakers (Realtek) / **Headphones (Realtek)**）；**切换输出设备时能检测到切换**（会话跟着新端点走）。→ 对应需求“枚举所有活动 render 端点”达成。
 - [ ] **麦克风实时占用**：capture 端点与会话能枚举（15 端点 / 空闲时 3 个系统声音会话）；2026-12-27 已上线：**UI 卡片有「麦克风（capture）会话」区** + `whodunit --capture` CLI（当前全是系统声音占位）；**仍需真实 app 占用麦克风**（Teams/微信/浏览器）才能验证“谁在偷开麦”。
 - [ ] **同进程多会话**（浏览器多标签页/多播放器窗口）未构造：需要浏览器同时放两路音频。
 - [ ] **独占模式（WASAPI exclusive）**：按文档边界，V0.1 不承诺检测（实测也没做）。

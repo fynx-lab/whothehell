@@ -50,8 +50,11 @@ whodunit --gpu 2.5
 
 ## 4. 还没做 / 未验
 
-- [ ] **“浏览器刷网页时独显无活动”**的干净对照：今晚采样时用户正在玩 Overwatch（独显本来就有活动），
-      没拿到“只有核显活动”的静默窗口 → 下次空闲时再跑一次 `--gpu 5` 存档。
+- [x] **“浏览器刷网页时独显无活动”**（2026-12-27 补采）：Overwatch 关掉后的 3 s 采样里：
+  `chrome.exe 只在核显（3D 2.1%，无独显条目）` → 浏览器自己确实不碰独显；
+  但同机仍有 `QQ.exe 独显 Copy 11.0% / 3D 2.2%`、`System(pid 4) Copy 0.1%` 在独显上有活动；
+  其余（dwm 3D 38.7%、kyna_player 3D 13.6%/VideoDecode 7.9%、herdr-app 19.4%、FlClash 2.4%、explorer 0.4%）全在核显。
+  → 证明了「逐进程 + 逐适配器」归因是必要的：独显有活动时能指名道姓，不会误伤浏览器。
 - [ ] `Running Time` 差分（比瞬时利用率更能区分“持续占用”与“刷一下”）未接，目前只有 Utilization Percentage。
 - [ ] 显存占用（`\GPU Process Memory(*)\Dedicated Usage`）未接。
 - [ ] Win10 19044 上的 GPU Engine 计数器未验（Win10 有 `GPU Engine` 计数器，但引擎名集合可能更少）。
