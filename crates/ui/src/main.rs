@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use cpui::{App, AppControl, Options, Style, Ui, Waker};
 
 use whodunit_core::audio::{self, Session};
+use whodunit_core::gpu;
 use whodunit_core::handles::{self, FindReport};
 use whodunit_core::ports::{self, PortEntry};
 use whodunit_core::elevate;
@@ -73,6 +74,11 @@ struct Whodunit {
     // ---- M2 U 盘 ----
     volumes: Vec<usb::Volume>,
 
+    // ---- M6 GPU ----
+    gpu: Option<gpu::GpuReport>,
+    gpu_rx: Option<Receiver<gpu::GpuReport>>,
+    gpu_started: bool,
+
     // ---- M4 电源 ----
     power: Option<PowerReport>,
     power_rx: Option<Receiver<PowerReport>>,
@@ -113,6 +119,9 @@ impl Default for Whodunit {
             port_report: None,
             initial_port: None,
             volumes: Vec::new(),
+            gpu: None,
+            gpu_rx: None,
+            gpu_started: false,
             power: None,
             power_rx: None,
             power_started: false,
@@ -270,6 +279,19 @@ impl App for Whodunit {
             self.rx = Some(rx);
         }
 
+        // ---- 1b) M6 GPU：后台采样 2 s（PDH 计数器需要 400ms×多次，不进初检）----
+        if !self.gpu_started {
+            self.gpu_started = true;
+            let (tx, rx) = channel();
+            let waker: Waker = ui.waker();
+            std::thread::spawn(move || {
+                let r = gpu::sample(2.0);
+                let _ = tx.send(r);
+                waker.wake();
+            });
+            self.gpu_rx = Some(rx);
+        }
+
         // ---- 2a) M2 卷枚举（盘符/可移动/卷序列号，几毫秒）----
         if self.volumes.is_empty() {
             self.volumes = usb::volumes();
@@ -337,10 +359,12 @@ impl App for Whodunit {
         let mut want_port: Option<u16> = None;
         let mut want_elev_scan = false;
         let mut want_vol_refresh = false;
+        let mut want_gpu_refresh = false;
         let mut want_usb_scan: Option<u32> = None;
         let mut want_elev_power = false;
         let port_report = self.port_report.clone();
         let power_rep = self.power.clone();
+        let gpu_rep = self.gpu.clone();
         let volumes_snapshot = self.volumes.clone();
         let elevated_now = self.elevated;
         let elevate_pending = self.elevate_pending.clone();
@@ -675,6 +699,55 @@ impl App for Whodunit {
                 }
             });
 
+            // 卡片 5：谁在唤醒独立显卡（M6 / Spike C）
+            ui.card().children(|ui| {
+                ui.heading("谁在用 GPU（独显 / 核显）");
+                ui.text("PDH GPU Engine 利用率 + DXGI LUID→型号（免管理员）。措辞红线：只说“有活动”，不说“被唤醒”。")
+                    .text_sm()
+                    .muted();
+                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                    if ui.button("刷新 GPU 采样").clicked() {
+                        want_gpu_refresh = true;
+                    }
+                    ui.text("（采样 2 秒）").text_sm().muted();
+                });
+                match &gpu_rep {
+                    None => {
+                        ui.text("正在采样 GPU 引擎利用率（约 2–3 秒）…").text_sm().muted();
+                    }
+                    Some(g) => {
+                        for a in &g.adapters {
+                            ui.text(format!(
+                                "适配器：{}  （{} MB 显存，luid {:#010x}:{:#010x}，{}）",
+                                a.name, a.dedicated_mb, a.luid_high, a.luid_low, if a.is_discrete { "独显" } else { "核显/集成" }
+                            ))
+                            .text_sm()
+                            .mono();
+                        }
+                        if let Some(e) = &g.error {
+                            ui.text(format!("采样失败：{e}")).text_sm();
+                        } else if g.activities.is_empty() {
+                            ui.text("采样窗口内没有任何 GPU 引擎活动（全空闲）。").text_sm();
+                        } else {
+                            for a in &g.activities {
+                                let eng: Vec<String> = a.engines.iter().take(3).map(|(k, v)| format!("{k} {:.1}%", v)).collect();
+                                ui.text(format!(
+                                    "  {:<24} {}  pid {:<6} {}  max {:.1}%",
+                                    a.process,
+                                    if a.is_discrete { "【独显】" } else { "核显" },
+                                    a.pid,
+                                    eng.join(" / "),
+                                    a.max_pct
+                                ))
+                                .text_sm()
+                                .mono();
+                            }
+                            ui.text(format!("（采样 {:.1} s，耗时 {:.0} ms）", g.sample_seconds, g.elapsed_ms)).text_sm().muted();
+                        }
+                    }
+                }
+            });
+
             // 卡片 3：初检明细（证明 300 ms 预算）
             ui.card().children(|ui| {
                 ui.heading("初检明细（预算 300 ms）");
@@ -691,6 +764,18 @@ impl App for Whodunit {
         }
         if let Some(p) = want_port {
             self.port_report = Some((p, ports::port_holders(p, None)));
+            ui.request_repaint();
+        }
+        if want_gpu_refresh {
+            let (tx, rx) = channel();
+            let waker = ui.waker();
+            std::thread::spawn(move || {
+                let r = gpu::sample(2.0);
+                let _ = tx.send(r);
+                waker.wake();
+            });
+            self.gpu_rx = Some(rx);
+            self.gpu = None;
             ui.request_repaint();
         }
         if want_vol_refresh {
@@ -741,6 +826,11 @@ impl App for Whodunit {
             if let Some(c) = latest {
                 self.merge_peaks(&c);
                 self.check = Some(c);
+            }
+        }
+        if let Some(rx) = &self.gpu_rx {
+            while let Ok(r) = rx.try_recv() {
+                self.gpu = Some(r);
             }
         }
         if let Some(rx) = &self.power_rx {
@@ -887,6 +977,28 @@ fn main() -> Result<(), cpui::Error> {
             if let Some(p) = args.get(1) {
                 handles::run_scan_worker(p);
             }
+            return Ok(());
+        }
+        Some("--gpu") => {
+            let secs: f32 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(2.0);
+            let r = gpu::sample(secs);
+            println!("适配器（DXGI）:");
+            for a in &r.adapters {
+                println!("  {}  luid={:#010x}:{:#010x}  vram={} MB  vendor={:#06x}  {}", a.name, a.luid_high, a.luid_low, a.dedicated_mb, a.vendor_id, if a.is_discrete { "DISCRETE（独显）" } else { "integrated" });
+            }
+            if let Some(e) = &r.error {
+                println!("错误: {e}");
+            } else {
+                println!("活动（采样 {:.1} s，按最大利用率降序）:", r.sample_seconds);
+                if r.activities.is_empty() {
+                    println!("  （窗口内未采到任何 GPU 引擎活动）");
+                }
+                for a in &r.activities {
+                    let eng: Vec<String> = a.engines.iter().map(|(k, v)| format!("{k} {:.1}%", v)).collect();
+                    println!("  pid={:<6} {:<28} {:<36} {}  max {:.1}%", a.pid, a.process, a.adapter, eng.join(" / "), a.max_pct);
+                }
+            }
+            println!("耗时 {:.0} ms", r.elapsed_ms);
             return Ok(());
         }
         Some("--volumes") => {

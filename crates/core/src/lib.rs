@@ -11,6 +11,7 @@
 
 pub mod audio;
 pub mod elevate;
+pub mod gpu;
 pub mod handles;
 pub mod ports;
 pub mod power;

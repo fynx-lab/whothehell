@@ -292,3 +292,14 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - 还没做“以管理员重扫”按钮（需提权流程）。
 - ~~子进程整体超时~~ ✅ 2026-12-27 已加：`find_holders_subprocess` 有 **15 s 硬上限**，超时 kill 子进程并报「整体超时 15 s，已终止子进程（结果不全）」。
 
+---
+
+## 13. M6 / Spike C「谁在用 GPU（独显/核显）」已接入（2026-12-27）
+
+- ：PDH （EN 计数器名）+ DXGI  做 LUID→型号；
+  实例名  → PID/LUID/引擎一把拿；
+- UI 卡片「谁在用 GPU（独显 / 核显）」：列出适配器（显存/LUID/独显 or 核显）+ 2 s 采样的进程活动（引擎 × %，按 max% 降序）
+  + 「刷新 GPU 采样」按钮；采样在后台线程（约 3.4 s），**不进 300 ms 初检**；
+- CLI：；
+- 详细报告与实测（Overwatch.exe 独显 3D 36.6%、QQ Copy、核显上的 FlClash/herdr-app/explorer、System Copy 0.4%）见 ****。
+
