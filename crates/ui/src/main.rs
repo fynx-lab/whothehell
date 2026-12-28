@@ -341,9 +341,9 @@ impl App for Whodunit {
         }
 
         // ---- 4) 数据快照 ----
-        let (sessions, timings, total_ms, over_budget, ep_active) = {
+        let (sessions, capture, timings, total_ms, over_budget, ep_active) = {
             let c = self.check.as_ref().expect("check 必然已初始化");
-            (c.sessions.clone(), c.timings.clone(), c.total_ms, c.over_budget, c.endpoints_active)
+            (c.sessions.clone(), c.capture_sessions.clone(), c.timings.clone(), c.total_ms, c.over_budget, c.endpoints_active)
         };
         let peaks_snapshot = self.peaks.clone();
         let dropped = self.dropped.clone();
@@ -425,6 +425,29 @@ impl App for Whodunit {
                 ui.text("峰值是音量/静音之前的流电平：静音后数值不会归零，以「已静音 / 静音」按钮为准。")
                     .text_sm()
                     .muted();
+
+                ui.separator();
+                ui.text(format!(
+                    "麦克风（capture）会话：{} 个 —— 只有 Active 且峰值 > 0 才算「有人在用麦」；空的时候通常只有系统声音占位。",
+                    capture.len()
+                ))
+                .text_sm();
+                for s in &capture {
+                    let p = peak_of(&peaks_snapshot, s);
+                    let who = if s.system_sounds {
+                        "系统声音（占位，归因不到进程）".to_string()
+                    } else {
+                        format!("{}  (PID {})", s.process, s.pid)
+                    };
+                    ui.key(format!("cap-{}", s.instance_id), |ui| {
+                        ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
+                            ui.text(who.clone()).text_sm();
+                            ui.text(format!("{} · {}", s.state, s.endpoint)).text_sm().muted();
+                            ui.progress(f64::from(p));
+                            ui.text(format!("{:.3}", p)).text_sm().muted().mono();
+                        });
+                    });
+                }
             });
 
             // 卡片 2：谁占着这个文件 / 文件夹（M1）
@@ -1082,6 +1105,15 @@ fn main() -> Result<(), cpui::Error> {
         Some("--excluded") => {
             for r in ports::excluded_ranges() {
                 println!("{}/{} {}-{}{}", r.proto, r.family, r.start, r.end, if r.system_managed { "  *" } else { "" });
+            }
+            return Ok(());
+        }
+        Some("--capture") => {
+            audio::com_init();
+            let rows = audio::sessions(audio::eCapture);
+            println!("capture（麦克风）会话 {} 个：", rows.len());
+            for s in &rows {
+                println!("  {:<7} {:<24} {:<9} peak={:.4}  {}", s.pid, s.process, s.state, s.peak, s.endpoint);
             }
             return Ok(());
         }

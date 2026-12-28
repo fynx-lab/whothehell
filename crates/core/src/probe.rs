@@ -22,6 +22,8 @@ pub struct QuickCheck {
     pub total_ms: f64,
     pub endpoints_active: usize,
     pub sessions: Vec<audio::Session>,
+    /// 麦克风（capture）会话：Active + peak>0 才算「有人在用麦」（PID 0 的系统声音仍是占位）
+    pub capture_sessions: Vec<audio::Session>,
     pub timings: Vec<ProbeTiming>,
     pub over_budget: bool,
 }
@@ -52,11 +54,20 @@ pub fn quick_check() -> QuickCheck {
         detail: format!("{} 个会话", sessions.len()),
     });
 
+    let t2 = Instant::now();
+    let capture_sessions = audio::sessions(audio::eCapture);
+    timings.push(ProbeTiming {
+        name: "麦克风会话",
+        ms: t2.elapsed().as_secs_f64() * 1000.0,
+        detail: format!("{} 个 capture 会话", capture_sessions.len()),
+    });
+
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
     QuickCheck {
         total_ms,
         endpoints_active: ep_active,
         sessions,
+        capture_sessions,
         timings,
         over_budget: total_ms > BUDGET_MS,
     }
