@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whodunit 开麦测试页</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #16161a; color: #e8e8ee; font: 15px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
+  main { max-width: 720px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { color: #9a9aa8; font-size: 13px; margin-bottom: 22px; }
+  .card { background: #1f1f24; border: 1px solid #33333d; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-size: 15px; cursor: pointer; margin-right: 10px; }
+  button:disabled { background: #3a3a44; color: #777; cursor: default; }
+  button.ghost { background: #2a2a32; color: #ddd; }
+  button.danger { background: #b91c1c; }
+  .status { font-weight: 600; margin: 12px 0 4px; }
+  .on  { color: #4ade80; }
+  .off { color: #9a9aa8; }
+  .err { color: #f87171; white-space: pre-wrap; }
+  .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; color: #a5b4fc; word-break: break-all; }
+  .meter { height: 14px; background: #2a2a32; border-radius: 7px; overflow: hidden; margin-top: 10px; }
+  .meter > div { height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e, #eab308, #ef4444); transition: width 60ms linear; }
+  ol { color: #c7c7d1; font-size: 14px; padding-left: 20px; }
+  code { background: #2a2a32; padding: 1px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Whodunit 开麦测试页</h1>
+  <div class="sub">用来验证 Whodunit 能不能看到「谁在用麦克风 / 谁在出声」。页面本身不上传任何数据，纯本地 WebAudio。</div>
+
+  <div class="card">
+    <button id="start">开始占用麦克风</button>
+    <button id="stop" class="danger" disabled>停止</button>
+    <button id="tone" class="ghost">播放 440Hz 测试音（测“谁在发声”）</button>
+    <div class="status off" id="status">麦克风：未占用</div>
+    <div class="mono" id="dev"></div>
+    <div class="meter"><div id="level"></div></div>
+    <div class="err" id="err"></div>
+  </div>
+
+  <div class="card">
+    <b>怎么验：</b>
+    <ol>
+      <li>点「<b>开始占用麦克风</b>」→ 浏览器弹权限 → 允许 → 对着麦说话，看下面条动（Windows 设置 → 隐私 → 麦克风 里也会显示“正在使用”）。</li>
+      <li><b>保持本页开着别关</b>，打开 Whodunit（或命令行 <code>whodunit.exe --capture</code>）：
+        「谁在发声」卡片下面的「麦克风（capture）会话」区应出现 <b>chrome.exe / msedge.exe（PID）Active，峰值 &gt; 0</b>。</li>
+      <li>点「播放 440Hz 测试音」→ 同一张卡片的输出会话里应出现该浏览器的 <b>Active</b> 会话且峰值 &gt; 0（可顺手点「静音」验证 `GetMute`）。</li>
+      <li>点「停止」→ 过一两秒再看，capture 会话应回到只有系统声音占位。</li>
+    </ol>
+    如果点开始没反应或报错：说明当前页面不是“安全上下文”→ 在这个文件所在目录跑
+    <code>python -m http.server 8000</code>，再开 <code>http://localhost:8000/mic-test.html</code>。
+  </div>
+</main>
+
+<script>
+let stream = null, ctx = null, analyser = null, raf = 0, tone = null, startedAt = 0;
+const $ = (id) => document.getElementById(id);
+
+async function startMic() {
+  $('err').textContent = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('err').textContent = '这个浏览器/页面不提供 getUserMedia（需要 https 或 localhost；file:// 下部分浏览器不允许）';
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    const t = stream.getAudioTracks()[0];
+    triedOnce = true;
+    const settings = t.getSettings ? t.getSettings() : {};
+    $('dev').textContent = '设备: ' + (t.label || '(未命名)') + (settings.sampleRate ? '  ·  ' + settings.sampleRate + ' Hz' : '');
+    $('status').textContent = '麦克风：占用中';
+    $('status').className = 'status on';
+    $('start').disabled = true;
+    $('stop').disabled = false;
+    startedAt = Date.now();
+    loop();
+  } catch (e) {
+    $('err').textContent = '开麦失败: ' + e.name + ' — ' + e.message + '\n（若为 NotAllowedError：权限被拒；NotFoundError：没检测到麦克风）';
+  }
+}
+
+let triedOnce = false;
+function loop() {
+  if (!analyser) return;
+  const buf = new Uint8Array(analyser.fftSize);
+  analyser.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+  const rms = Math.sqrt(sum / buf.length);
+  const pct = Math.min(100, Math.round(rms * 300));
+  $('level').style.width = pct + '%';
+  const secs = Math.round((Date.now() - startedAt) / 1000);
+  if (stream) $('status').textContent = '麦克风：占用中（已 ' + secs + ' s，说句话看电平条）';
+  raf = requestAnimationFrame(loop);
+}
+
+function stopMic() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; analyser = null;
+  cancelAnimationFrame(raf);
+  $('level').style.width = '0%';
+  $('status').textContent = '麦克风：未占用';
+  $('status').className = 'status off';
+  $('dev').textContent = '';
+  $('start').disabled = false;
+  $('stop').disabled = true;
+}
+
+function toggleTone() {
+  if (tone) {
+    try { tone.osc.stop(); tone.gain.disconnect(); } catch (e) {}
+    tone = null;
+    $('tone').textContent = '播放 440Hz 测试音（测“谁在发声”）';
+    return;
+  }
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine'; osc.frequency.value = 440;
+  gain.gain.value = 0.08;
+  osc.connect(gain); gain.connect(ctx.destination);
+  osc.start();
+  tone = { osc, gain };
+  $('tone').textContent = '停止测试音';
+}
+
+$('start').addEventListener('click', startMic);
+$('stop').addEventListener('click', stopMic);
+$('tone').addEventListener('click', toggleTone);
+</script>
+</body>
+</html>
