@@ -278,7 +278,20 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 
 ---
 
-## 12. 其它 UI 改动
+## 14. capture（麦克风）会话上卡片（2026-12-27）
+
+- `probe::quick_check` 新增 capture 探针（`audio::sessions(eCapture)`）→ `QuickCheck.capture_sessions`；
+- UI 音频卡片新增「麦克风（capture）会话」区：进程/状态/端点/峰值，注明**只有 Active 且峰值 > 0 才算「有人在用麦」**；
+  空闲时只有系统声音占位（归因不到进程）；
+- CLI：`whodunit --capture`；
+- 实测：本机 3 个 capture 会话（全是系统声音 Inactive）；**初检从 20–30 ms 升到 71 ms**
+  （仍远低于 300 ms 预算；capture 枚举 + 端点扩容是成本）；GUI 内存跳到 ~38 MB（GPU 后台采样 + PDH 缓冲）；
+- 待验：真实 app 占用麦克风（Teams / 微信 / 浏览器录音）→ 需要你开一次麦；
+- 另注：本次截图里出现了 `Headphones (Realtek(R) Audio)` 活动端点（看起来你插了耳机）—— 多输出并存场景可以验了。
+
+---
+
+## 15. 其它 UI 改动
 
 - 整页包了 `ui.scroll().w_fill().h_fill()`：四张卡片总高度超过窗口时可滚动（**注意**：CPUI 的 `ui.scroll()` 不写 `.w_fill().h_fill()` 会塔缩成一片空白 —— 踩过一次）。
 - 命令行位置参数修正：`--port 18083` 的 `18083` 不再被当成「初始扫描目标」（早期会把 18083 当路径去扫，报 GetLastError=2）。
