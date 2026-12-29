@@ -2,6 +2,8 @@
 //!
 //! 思路（docs/research/02-winapi-feasibility.md §F2）：
 //! - 可移动判定：`GetDriveTypeW == DRIVE_REMOVABLE(2)`（注意：有些 USB 硬盘会被识别成 FIXED，这是系统行为）
+//! - 候选 USB 盘：同时看 DRIVE_REMOVABLE 与 STORAGE_DEVICE_DESCRIPTOR.BusTypeUsb；
+//!   USB 硬盘经常是 DRIVE_FIXED，单看 GetDriveTypeW 会漏。
 //! - 盘符 → 卷设备路径：`QueryDosDeviceW("E:")` → `\Device\HarddiskVolumeN`
 //! - 卷序列号：`GetVolumeInformationW`（= `FileIdInfo.VolumeSerialNumber` 的低 32 位）
 //!   → 交给 `handles::find_holders_on_volume(serial)` 找「有哪些进程的句柄落在这个卷上」
@@ -23,10 +25,24 @@ const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_CDROM: u32 = 5;
 const DRIVE_RAMDISK: u32 = 6;
+const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+const BUS_TYPE_USB: u32 = 7;
+const FILE_SHARE_ALL: u32 = 0x7;
+const OPEN_EXISTING: u32 = 3;
+const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn CreateFileW(
+        name: *const u16, access: DWORD, share: DWORD, security: *mut c_void,
+        disposition: DWORD, flags: DWORD, template: *mut c_void,
+    ) -> *mut c_void;
+    fn DeviceIoControl(
+        device: *mut c_void, code: DWORD, input: *const c_void, input_size: DWORD,
+        output: *mut c_void, output_size: DWORD, returned: *mut DWORD, overlapped: *mut c_void,
+    ) -> BOOL;
+    fn CloseHandle(handle: *mut c_void) -> BOOL;
     fn QueryDosDeviceW(name: *const u16, target: *mut u16, max: u32) -> u32;
     fn GetVolumeInformationW(
         root: *const u16,
@@ -51,6 +67,9 @@ pub struct Volume {
     pub serial: u32,
     pub drive_type: &'static str,
     pub removable: bool,
+    /// StorageDeviceProperty 的 BusType（7 = USB），可能因权限/驱动不支持而无法读取。
+    pub bus_type: Option<u32>,
+    pub usb_bus: bool,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -70,6 +89,33 @@ fn type_name(t: u32) -> &'static str {
         DRIVE_UNKNOWN => "UNKNOWN",
         _ => "?",
     }
+}
+
+/// 用只查询权限打开卷，读取 STORAGE_DEVICE_DESCRIPTOR.BusType（偏移 28）。
+/// 不会锁卷或卸载卷；设备不支持查询时返回 None。
+fn storage_bus_type(drive: &str) -> Option<u32> {
+    let device = wide(&format!(r"\\.\{drive}"));
+    let handle = unsafe {
+        CreateFileW(device.as_ptr(), 0, FILE_SHARE_ALL, std::ptr::null_mut(),
+                    OPEN_EXISTING, 0, std::ptr::null_mut())
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // STORAGE_PROPERTY_QUERY: PropertyId=StorageDeviceProperty(0), QueryType=PropertyStandardQuery(0).
+    let query = [0u32; 3];
+    let mut descriptor = [0u8; 64];
+    let mut returned = 0;
+    let ok = unsafe {
+        DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, query.as_ptr().cast(),
+                        std::mem::size_of_val(&query) as u32, descriptor.as_mut_ptr().cast(),
+                        descriptor.len() as u32, &mut returned, std::ptr::null_mut())
+    };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 || returned < 32 {
+        return None;
+    }
+    Some(u32::from_le_bytes(descriptor[28..32].try_into().unwrap()))
 }
 
 /// 枚举所有有盘符的卷（C:..Z:）
@@ -120,6 +166,11 @@ pub fn volumes() -> Vec<Volume> {
             (String::new(), String::new())
         };
 
+        let bus_type = if matches!(t, DRIVE_FIXED | DRIVE_REMOVABLE) {
+            storage_bus_type(&drive)
+        } else {
+            None
+        };
         out.push(Volume {
             drive,
             device_path,
@@ -128,6 +179,8 @@ pub fn volumes() -> Vec<Volume> {
             serial,
             drive_type: type_name(t),
             removable: t == DRIVE_REMOVABLE,
+            usb_bus: bus_type == Some(BUS_TYPE_USB),
+            bus_type,
         });
     }
     out
@@ -138,7 +191,3 @@ pub fn volume_by_drive(drive: &str) -> Option<Volume> {
     let d = drive.trim_end_matches('\\').trim_end_matches(':');
     volumes().into_iter().find(|v| v.drive.eq_ignore_ascii_case(&format!("{d}:")))
 }
-
-// 让 clippy 闭嘴：c_void 在上面 extern 里未直接用，但保留以便后续 FSCTL 调用
-#[allow(dead_code)]
-fn _unused(_p: *mut c_void) {}

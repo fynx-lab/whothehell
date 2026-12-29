@@ -628,18 +628,17 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
             return rep;
         }
     };
-    let stdout = child.stdout.take();
     let (line_tx, line_rx) = std_mpsc::channel::<String>();
-    if let Some(out) = stdout {
+    let reader_thread = child.stdout.take().map(|out| {
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
-            for line in reader.lines().map_while(|l| l.ok()) {
+            for line in reader.lines().map_while(Result::ok) {
                 if line_tx.send(line).is_err() {
                     break;
                 }
             }
-        });
-    }
+        })
+    });
     let apply = |line: &str, rep: &mut FindReport| -> bool {
         let mut it = line.split('\t');
         match it.next() {
@@ -702,32 +701,36 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
             }
             // 收尸
             let _ = child.wait();
-            while let Ok(line) = line_rx.try_recv() {
-                let _ = apply(&line, &mut rep);
-            }
             break;
         }
         match child.try_wait() {
-            Ok(Some(_)) => {
-                // 子进程退出了，把剩余行吃完
-                while let Ok(line) = line_rx.try_recv() {
-                    if let Some(rest) = line.strip_prefix("PROGRESS ") {
-                        let mut p = rest.split(' ');
-                        let done = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                        let total = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                        on_progress(done, total);
-                    } else {
-                        let _ = apply(&line, &mut rep);
-                    }
-                }
-                // 读线程可能还没把最后几行递过来，给它一点点收尾时间
-                std::thread::sleep(Duration::from_millis(20));
-                while let Ok(line) = line_rx.try_recv() {
-                    let _ = apply(&line, &mut rep);
+            Ok(Some(status)) => {
+                if !status.success() && rep.error.is_none() {
+                    rep.error = Some(format!("扫描子进程退出异常：{status}"));
                 }
                 break;
             }
-            _ => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                rep.error = Some(format!("等待扫描子进程失败：{e}"));
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    // 管道读到 EOF 后再收取剩余行；不能靠固定睡 20 ms 猜最后一行是否送达。
+    if let Some(reader) = reader_thread {
+        let _ = reader.join();
+    }
+    while let Ok(line) = line_rx.try_recv() {
+        if let Some(rest) = line.strip_prefix("PROGRESS ") {
+            let mut p = rest.split(' ');
+            let done = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let total = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            on_progress(done, total);
+        } else if apply(&line, &mut rep) {
+            finished = true;
         }
     }
     if killed_by_cancel {
@@ -766,22 +769,7 @@ pub fn run_scan_worker(path: &str) {
             let _ = w.flush();
         })
     };
-    let _ = writeln!(w, "TARGET	{}", rep.target);
-    let _ = writeln!(w, "FILEID	{}", rep.file_id);
-    if let Some(e) = &rep.error {
-        let _ = writeln!(w, "ERROR	{}", e.replace('\t', " ").replace('\n', " "));
-    }
-    for h in &rep.holders {
-        let _ = writeln!(w, "HOLDER	{}	{}	{:#x}	{:#x}	{}", h.pid, h.process.replace('\t', " "), h.handle, h.access, h.object_name.replace('\t', " "));
-    }
-    for (pid, name, handle, access) in &rep.timeout_samples {
-        let _ = writeln!(w, "TIMEOUT	{}	{}	{:#x}	{:#x}", pid, name.replace('\t', " "), handle, access);
-    }
-    let _ = writeln!(
-        w,
-        "STATS	{}	{}	{}	{}	{}	{}	{}	{:.3}",
-        rep.candidates, rep.holders.len(), rep.open_failed, rep.dup_failed, rep.timeouts, rep.circuit_pids, rep.circuit_skipped, rep.elapsed_ms
-    );
+    let _ = w.write_all(wire_text(&rep).as_bytes());
     let _ = w.flush();
 }
 
@@ -880,7 +868,6 @@ pub fn parse_wire_text(text: &str) -> FindReport {
 
 /// 提权 worker（）：写行协议文件
 pub fn write_wire_file(rep: &FindReport, path: &str) -> std::io::Result<()> {
-    let head = format!("ELEVATED	{}
-", if crate::elevate::is_elevated() { 1 } else { 0 });
-    std::fs::write(path, head + &wire_text(rep))
+    let head = format!("ELEVATED\t{}\n", if crate::elevate::is_elevated() { 1 } else { 0 });
+    crate::elevate::write_result_file(path, &(head + &wire_text(rep)))
 }

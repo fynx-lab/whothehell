@@ -31,15 +31,15 @@ use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
 enum ElevMsg {
-    Scan(FindReport),
+    Scan(u64, FindReport),
     Power(PowerReport),
-    Failed(String, String),
+    Failed(String, String, u64),
 }
 
 #[derive(Clone, Debug)]
 enum ScanEvent {
-    Progress(usize, usize),
-    Done(FindReport),
+    Progress(u64, usize, usize),
+    Done(u64, FindReport),
 }
 
 struct Whodunit {
@@ -62,6 +62,7 @@ struct Whodunit {
     scan_rx: Receiver<ScanEvent>,
     scan_progress: (usize, usize),
     scan_cancel: Option<Arc<AtomicBool>>,
+    scan_generation: u64,
     /// 命令行传入的初始扫描目标（`whodunit.exe <path>`）
     initial_scan_target: Option<String>,
     initial_scan_started: bool,
@@ -73,6 +74,9 @@ struct Whodunit {
 
     // ---- M2 U 盘 ----
     volumes: Vec<usb::Volume>,
+    volume_rx: Option<Receiver<Vec<usb::Volume>>>,
+    volume_loading: bool,
+    volume_loaded: bool,
 
     // ---- M6 GPU ----
     gpu: Option<gpu::GpuReport>,
@@ -113,12 +117,16 @@ impl Default for Whodunit {
             scan_rx,
             scan_progress: (0, 0),
             scan_cancel: None,
+            scan_generation: 0,
             initial_scan_target: None,
             initial_scan_started: false,
             port_input: String::new(),
             port_report: None,
             initial_port: None,
             volumes: Vec::new(),
+            volume_rx: None,
+            volume_loading: false,
+            volume_loaded: false,
             gpu: None,
             gpu_rx: None,
             gpu_started: false,
@@ -136,6 +144,20 @@ impl Default for Whodunit {
 }
 
 impl Whodunit {
+    fn refresh_volumes(&mut self, waker: Waker) {
+        if self.volume_loading {
+            return;
+        }
+        self.volume_loading = true;
+        let (tx, rx) = channel();
+        self.volume_rx = Some(rx);
+        std::thread::spawn(move || {
+            let volumes = usb::volumes();
+            let _ = tx.send(volumes);
+            waker.wake();
+        });
+    }
+
     fn merge_peaks(&mut self, c: &QuickCheck) {
         for s in &c.sessions {
             let cur = s.peak;
@@ -153,6 +175,13 @@ impl Whodunit {
     /// 启动一次句柄深扫：**子进程隔离**（plan D5）—— 跑 whodunit.exe --scan-worker <path>，
     /// 可取消（kill 子进程）、带进度、崩溃不传染。后台线程读子进程输出并通过 Waker 唤醒重绘。
     fn start_scan(&mut self, target: String, waker: Waker) {
+        self.cancel_scan();
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        self.scan_elevated = false;
+        if self.elevate_pending.as_deref() == Some("scan") {
+            self.elevate_pending = None;
+        }
         self.scan_target = target.clone();
         self.scan_report = None;
         self.scan_pending = true;
@@ -164,13 +193,13 @@ impl Whodunit {
         std::thread::spawn(move || {
             let mut last_wake = Instant::now();
             let rep = handles::find_holders_subprocess(&target, &cancel, &mut |done, total| {
-                let _ = tx.send(ScanEvent::Progress(done, total));
+                let _ = tx.send(ScanEvent::Progress(generation, done, total));
                 if last_wake.elapsed() >= Duration::from_millis(120) {
                     waker.wake();
                     last_wake = Instant::now();
                 }
             });
-            let _ = tx.send(ScanEvent::Done(rep));
+            let _ = tx.send(ScanEvent::Done(generation, rep));
             waker.wake();
         });
     }
@@ -181,6 +210,7 @@ impl Whodunit {
         self.elevate_error = None;
         let tx = self.elev_tx.clone();
         let kind_s = kind.to_string();
+        let generation = self.scan_generation;
         let arg_s = arg.to_string();
         let out = elevate::temp_outfile(kind);
         std::thread::spawn(move || {
@@ -190,14 +220,17 @@ impl Whodunit {
             })();
             match res {
                 Ok(text) => {
-                    if kind_s == "scan" {
-                        let _ = tx.send(ElevMsg::Scan(handles::parse_wire_text(&text)));
-                    } else {
-                        let _ = tx.send(ElevMsg::Power(power::parse_wire_text(&text)));
-                    }
+                    let message = elevate::verify_elevated_result(&text).map(|_| {
+                        if kind_s == "scan" {
+                            ElevMsg::Scan(generation, handles::parse_wire_text(&text))
+                        } else {
+                            ElevMsg::Power(power::parse_wire_text(&text))
+                        }
+                    });
+                    let _ = tx.send(message.unwrap_or_else(|e| ElevMsg::Failed(kind_s.clone(), e, generation)));
                 }
                 Err(e) => {
-                    let _ = tx.send(ElevMsg::Failed(kind_s.clone(), e));
+                    let _ = tx.send(ElevMsg::Failed(kind_s.clone(), e, generation));
                 }
             }
             waker.wake();
@@ -206,9 +239,16 @@ impl Whodunit {
 
     fn drain_elev(&mut self) {
         while let Ok(msg) = self.elev_rx.try_recv() {
+            // 旧扫描的 UAC 结果不能覆盖用户随后选择的新路径。
+            match &msg {
+                ElevMsg::Scan(generation, _) if *generation != self.scan_generation => continue,
+                ElevMsg::Failed(kind, _, generation)
+                    if kind == "scan" && *generation != self.scan_generation => continue,
+                _ => {}
+            }
             self.elevate_pending = None;
             match msg {
-                ElevMsg::Scan(rep) => {
+                ElevMsg::Scan(generation, rep) if generation == self.scan_generation => {
                     self.scan_report = Some(rep);
                     self.scan_pending = false;
                     self.scan_elevated = true;
@@ -216,9 +256,10 @@ impl Whodunit {
                 ElevMsg::Power(p) => {
                     self.power = Some(p);
                 }
-                ElevMsg::Failed(kind, e) => {
+                ElevMsg::Failed(kind, e, _) => {
                     self.elevate_error = Some(format!("{kind}: {e}"));
                 }
+                _ => {}
             }
         }
     }
@@ -232,12 +273,15 @@ impl Whodunit {
     fn drain_scan(&mut self) {
         while let Ok(ev) = self.scan_rx.try_recv() {
             match ev {
-                ScanEvent::Progress(done, total) => self.scan_progress = (done, total),
-                ScanEvent::Done(rep) => {
+                ScanEvent::Progress(generation, done, total) if generation == self.scan_generation => {
+                    self.scan_progress = (done, total);
+                }
+                ScanEvent::Done(generation, rep) if generation == self.scan_generation => {
                     self.scan_report = Some(rep);
                     self.scan_pending = false;
                     self.scan_cancel = None;
                 }
+                _ => {}
             }
         }
     }
@@ -292,9 +336,9 @@ impl App for Whodunit {
             self.gpu_rx = Some(rx);
         }
 
-        // ---- 2a) M2 卷枚举（盘符/可移动/卷序列号，几毫秒）----
-        if self.volumes.is_empty() {
-            self.volumes = usb::volumes();
+        // 盘符查询可能等待网络盘/设备返回；保持第一帧不被它拖住。
+        if !self.volume_loaded && !self.volume_loading {
+            self.refresh_volumes(ui.waker());
         }
 
         // ---- 2b) M4 电源报告：后台查一次（powercfg 子进程 ~0.2 s，不进初检）----
@@ -366,6 +410,7 @@ impl App for Whodunit {
         let power_rep = self.power.clone();
         let gpu_rep = self.gpu.clone();
         let volumes_snapshot = self.volumes.clone();
+        let volume_loading = self.volume_loading;
         let elevated_now = self.elevated;
         let elevate_pending = self.elevate_pending.clone();
         let elevate_error = self.elevate_error.clone();
@@ -539,7 +584,7 @@ impl App for Whodunit {
                         }
                     }
                 }
-                if !elevated_now && scan_report.is_some() && !scan_pending {
+                if elevate_pending.as_deref() != Some("scan") && !elevated_now && scan_report.is_some() && !scan_pending {
                     ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
                         if ui.button("以管理员重扫").clicked() {
                             want_elev_scan = true;
@@ -615,24 +660,31 @@ impl App for Whodunit {
                 ui.text("盘符 → 卷（QueryDosDevice + 卷序列号）→ 扫「句柄落在这个卷上」的进程。自动弹出（CM_Request_Device_Eject）与快速删除策略判定还没接。")
                     .text_sm()
                     .muted();
-                let removable: Vec<&usb::Volume> = volumes_snapshot.iter().filter(|v| v.removable).collect();
+                let candidates: Vec<&usb::Volume> = volumes_snapshot.iter().filter(|v| v.removable || v.usb_bus).collect();
                 ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
-                    ui.text(format!("检测到 {} 个卷（其中可移动 {} 个）", volumes_snapshot.len(), removable.len())).text_sm();
+                    ui.text(format!("检测到 {} 个卷（其中可移动或 USB 总线 {} 个）", volumes_snapshot.len(), candidates.len())).text_sm();
                     if ui.button("刷新卷列表").clicked() {
                         want_vol_refresh = true;
                     }
                 });
-                if removable.is_empty() {
-                    ui.text("没有检测到可移动磁盘（插一个 U 盘后点「刷新卷列表」）。").text_sm().muted();
+                if volume_loading {
+                    ui.text("正在读取卷列表…").text_sm().muted();
+                }
+                if candidates.is_empty() && !volume_loading {
+                    ui.text("当前未识别到可移动盘或 USB 总线磁盘。部分设备无法读取总线类型，插入后可刷新卷列表。").text_sm().muted();
                     for v in volumes_snapshot.iter().filter(|v| v.drive_type == "REMOTE") {
                         ui.text(format!("（网络盘 {} {} {} — 不在本模块范围）", v.drive, v.file_system, v.device_path)).text_sm().muted();
                     }
                 } else {
-                    for v in removable {
+                    for v in candidates {
                         ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
-                            ui.text(format!("{}  {}  {}  卷序列号 {:#010x}  {}", v.drive, v.label, v.file_system, v.serial, v.device_path)).mono();
-                            if ui.button("查占用者").clicked() {
-                                want_usb_scan = Some(v.serial);
+                            ui.text(format!("{}  {}  {}  {}  卷序列号 {:#010x}  {}", v.drive, v.label, v.file_system, if v.usb_bus { "USB 总线" } else { "可移动盘" }, v.serial, v.device_path)).mono();
+                            if v.serial != 0 {
+                                if ui.button("查占用者").clicked() {
+                                    want_usb_scan = Some(v.serial);
+                                }
+                            } else {
+                                ui.text("无法读取卷序列号，不能进行卷级扫描").text_sm().muted();
                             }
                         });
                     }
@@ -707,7 +759,7 @@ impl App for Whodunit {
                             }
                         }
                         ui.text(format!("查询耗时 {:.0} ms{}{}", p.elapsed_ms, if elevated_now { "（已提权）" } else { "（未提权）" }, if p.denied.is_empty() { "" } else { " · 有子项因权限被拒，见上" })).text_sm().muted();
-                        if !elevated_now && !p.denied.is_empty() {
+                        if elevate_pending.as_deref() != Some("power") && !elevated_now && !p.denied.is_empty() {
                             ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
                                 if ui.button("以管理员刷新电源").clicked() {
                                     want_elev_power = true;
@@ -802,7 +854,7 @@ impl App for Whodunit {
             ui.request_repaint();
         }
         if want_vol_refresh {
-            self.volumes = usb::volumes();
+            self.refresh_volumes(ui.waker());
             ui.request_repaint();
         }
         if let Some(serial) = want_usb_scan {
@@ -849,6 +901,13 @@ impl App for Whodunit {
             if let Some(c) = latest {
                 self.merge_peaks(&c);
                 self.check = Some(c);
+            }
+        }
+        if let Some(rx) = &self.volume_rx {
+            while let Ok(volumes) = rx.try_recv() {
+                self.volumes = volumes;
+                self.volume_loading = false;
+                self.volume_loaded = true;
             }
         }
         if let Some(rx) = &self.gpu_rx {
@@ -903,6 +962,37 @@ fn print_report(rep: &FindReport) {
     );
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_scan_cannot_replace_current_result() {
+        let mut app = Whodunit::default();
+        app.scan_generation = 2;
+        app.scan_pending = true;
+        app.scan_tx.send(ScanEvent::Done(1, FindReport { target: "old".into(), ..Default::default() })).unwrap();
+        app.drain_scan();
+        assert!(app.scan_pending);
+        assert!(app.scan_report.is_none());
+        app.scan_tx.send(ScanEvent::Done(2, FindReport { target: "new".into(), ..Default::default() })).unwrap();
+        app.drain_scan();
+        assert_eq!(app.scan_report.as_ref().unwrap().target, "new");
+        assert!(!app.scan_pending);
+    }
+
+    #[test]
+    fn stale_elevated_result_cannot_replace_new_path() {
+        let mut app = Whodunit::default();
+        app.scan_generation = 4;
+        app.elevate_pending = Some("scan".into());
+        app.elev_tx.send(ElevMsg::Scan(3, FindReport { target: "previous".into(), ..Default::default() })).unwrap();
+        app.drain_elev();
+        assert!(app.scan_report.is_none());
+        assert_eq!(app.elevate_pending.as_deref(), Some("scan"));
+    }
+}
+
 fn main() -> Result<(), cpui::Error> {
     audio::com_init();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -918,16 +1008,20 @@ fn main() -> Result<(), cpui::Error> {
             }
             // 提权 worker 自己启用 SeDebugPrivilege（ShellExecuteW runas 的 token 里它是“已禁用”的，
             // 不启用就等于白提权 —— 实测「打不开」5780 vs 启用后的 ~2350）
-            let dbg = elevate::enable_debug_privilege();
+            let _ = elevate::enable_debug_privilege();
             match kind {
                 "scan" => {
                     let rep = handles::find_holders(&arg);
-                    let _ = handles::write_wire_file(&rep, &out);
-                    let _ = dbg;
+                    if let Err(e) = handles::write_wire_file(&rep, &out) {
+                        eprintln!("写入提权扫描结果失败：{e}");
+                    }
                 }
                 "power" => {
                     let p = power::report();
-                    let _ = std::fs::write(&out, power::wire_text(&p));
+                    let result = format!("ELEVATED\t{}\n{}", if elevate::is_elevated() { 1 } else { 0 }, power::wire_text(&p));
+                    if let Err(e) = elevate::write_result_file(&out, &result) {
+                        eprintln!("写入提权电源结果失败：{e}");
+                    }
                 }
                 "whoami" => {
                     // 诊断用：把提权 worker 的 token 权限/完整性级别写进 outfile
@@ -940,7 +1034,9 @@ fn main() -> Result<(), cpui::Error> {
                     if let Ok(o) = std::process::Command::new("whoami").args(["/groups"]).output() {
                         txt.push_str(&String::from_utf8_lossy(&o.stdout));
                     }
-                    let _ = std::fs::write(&out, txt);
+                    if let Err(e) = elevate::write_result_file(&out, &txt) {
+                        eprintln!("写入提权诊断结果失败：{e}");
+                    }
                 }
                 _ => eprintln!("未知 worker 类型：{kind}"),
             }
@@ -951,10 +1047,10 @@ fn main() -> Result<(), cpui::Error> {
                 let out = elevate::temp_outfile("scan");
                 match elevate::run_elevated_worker("scan", p, &out) {
                     Ok(()) => match elevate::wait_for_outfile(&out, 90_000) {
-                        Ok(text) => {
-                            println!("worker 提权: {}", if text.contains("ELEVATED	1") { "是" } else { "否" });
-                            print_report(&handles::parse_wire_text(&text))
-                        }
+                        Ok(text) => match elevate::verify_elevated_result(&text) {
+                            Ok(()) => print_report(&handles::parse_wire_text(&text)),
+                            Err(e) => eprintln!("提权扫描结果无效：{e}"),
+                        },
                         Err(e) => println!("提权结果读取失败：{e}"),
                     },
                     Err(e) => println!("{e}"),
@@ -979,8 +1075,9 @@ fn main() -> Result<(), cpui::Error> {
             let out = elevate::temp_outfile("power");
             match elevate::run_elevated_worker("power", "", &out) {
                 Ok(()) => match elevate::wait_for_outfile(&out, 90_000) {
-                    Ok(text) => {
-                        let p = power::parse_wire_text(&text);
+                    Ok(text) => match elevate::verify_elevated_result(&text) {
+                        Ok(()) => {
+                            let p = power::parse_wire_text(&text);
                         println!("elevated_power: requests={} timers={} denied={:?}", p.requests.len(), p.timers.len(), p.denied);
                         for r in &p.requests {
                             let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}x{n}")).collect();
@@ -989,6 +1086,8 @@ fn main() -> Result<(), cpui::Error> {
                         for t in &p.timers {
                             println!("  timer: {t}");
                         }
+                        }
+                        Err(e) => eprintln!("提权电源结果无效：{e}"),
                     }
                     Err(e) => println!("提权结果读取失败：{e}"),
                 },
@@ -1027,8 +1126,9 @@ fn main() -> Result<(), cpui::Error> {
         Some("--volumes") => {
             for v in usb::volumes() {
                 println!(
-                    "{}  {:<9} {:<6} {:<8} serial={:#010x}  {}  {}",
-                    v.drive, v.drive_type, v.file_system, v.label, v.serial, v.device_path, if v.removable { "<== 可移动" } else { "" }
+                    "{}  {:<9} {:<6} {:<8} serial={:#010x}  bus={:?}  {}  {}",
+                    v.drive, v.drive_type, v.file_system, v.label, v.serial, v.bus_type, v.device_path,
+                    if v.usb_bus { "<== USB 总线" } else if v.removable { "<== 可移动" } else { "" }
                 );
             }
             return Ok(());
@@ -1037,6 +1137,9 @@ fn main() -> Result<(), cpui::Error> {
             if let Some(d) = args.get(1) {
                 match usb::volume_by_drive(d) {
                     None => println!("找不到盘符 {d} 对应的卷"),
+                    Some(v) if v.serial == 0 => {
+                        eprintln!("卷 {} 的卷序列号不可用，不能准确匹配句柄", v.drive);
+                    }
                     Some(v) => {
                         println!(
                             "卷 {} · {} · {} · serial={:#010x} · {} · removable={}",
