@@ -6,12 +6,13 @@
 //! - 身份匹配用 `(卷序列号 + FileId)`，**不做字符串比路径**；
 //! - 可能阻塞的调用（`GetFileInformationByHandleEx(FileIdInfo)`、`NtQueryObject(ObjectName)`）都在
 //!   独立工作线程里跑，主线程 `recv_timeout(50 ms)`，超时 `TerminateThread` 后重建线程；
-//! - **按 PID 熔断**：同一 PID 超时 1 次就跳过它剩下的句柄（单个进程可有上百个阻塞句柄）；
+//! - **按 PID 熔断**：同一 PID 超时 3 次后跳过它剩下的句柄（单个进程可有上百个阻塞句柄）；
+//!   原先阈值 1 在 GitHub runner 上实测漏报（同一 PID 的 2 个句柄超时排在真正占用句柄之前）。
 //! - `GrantedAccess` 黑名单只在“取名优化”里用，**不能**用于 find 必经路径（会漏报，实测 0x12019F 是写锁掩码）；
 //! - 非管理员打不开的进程句柄如实计数（`open_failed`），UI 要提示“结果可能不全”。
 //!
-//! ⚠️ 生产隔离：plan D5 要求深扫走**子进程**隔离；当前原型先把验证过的实现放进 core 的阻塞函数，
-//! UI 在后台线程调用（可取消/子进程隔离留到 Phase 1 接入）。
+//! 生产隔离：plan D5 要求深扫走**子进程**隔离；`find_holders_subprocess` /
+//! `run_scan_worker` 是 GUI、CLI 与提权重扫共用的生产路径。
 
 #![allow(non_snake_case)]
 
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 #[allow(dead_code)] // 只给  类“纯优化”场景用，find 的必经路径不能用（会漏报）
 const BAD_ACCESS: [u32; 3] = [0x0012_019F, 0x0012_0189, 0x001A_019F];
 const PER_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
-const MAX_PID_TIMEOUTS: u32 = 1;
+const MAX_PID_TIMEOUTS: u32 = 3;
 
 // ---------------------------------------------------------------------------
 // FFI
