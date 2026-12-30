@@ -82,6 +82,8 @@
   「麦克风（capture）会话」区从「系统声音占位」变成出现**浏览器的 capture 会话（Active + 峰值 > 0）**；
   同页的 440Hz 测试音也在输出会话里出现 Active 会话且峰值 > 0（一键静音可验 `GetMute`）；点停止后回到系统声音占位。
   → capture 会话（`audio::sessions(eCapture)`）可用于「谁在用麦」。
+- [x] **静音后 VU 视觉归零（2026-12-30）**：UI 以 `GetMute` 为准，在渲染会话静音时强制 VU 条为 0 并显示「已静音」；单元测试 `muted_session_vu_is_forced_to_zero` 覆盖。
+- [x] **音频归因性能（2026-12-30）**：`audio::sessions` 按会话 PID 定向查询名（`process::name_for_pid`），不再每次刷新扫整机进程表；失败时才惰性回退 Toolhelp。初检首帧从约 71 ms 降到约 10 ms，详见 `ui-prototype.md` §16。
 - [ ] **同进程多会话**（浏览器多标签页/多播放器窗口）未构造：需要浏览器同时放两路音频。
 - [ ] **独占模式（WASAPI exclusive）**：按文档边界，V0.1 不承诺检测（实测也没做）。
 - [ ] 音量条/峰值刻度映射（真实听感的 0–100%）未做，只有原始 0..1。

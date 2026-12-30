@@ -1,14 +1,11 @@
 //! Whodunit UI 原型（CPUI，Q3 已拍板；Q5「打开即自动初检」）。
 //!
-//! 第一帧之前同步跑一遍**廉价探针**（音频，毫秒级），所以窗口一出现就有答案；
-//! 之后后台线程每 ~0.7 s 刷新，用 `Waker` 唤醒重绘。
+//! 第一帧之前同步跑一遍**输出侧廉价探针**（约 10 ms），所以窗口一出现就有答案；
+//! 麦克风（capture）会话随后在独立后台线程探测并补进界面，不阻塞首帧。
+//! 输出侧与麦克风之后各自每 ~0.7 s 刷新，用 `Waker` 唤醒重绘。
 //!
-//! 本版新增 **M1「谁占着这个文件 / 文件夹」**（句柄表深扫，3.8–4.7 s，**不进初检**）：
-//!   - 把文件/文件夹拖进窗口，或在输入框里粘路径 → 点「分析」→ 后台线程深扫 → 展示占用者与统计
-//!   - 也可命令行直接跑（无窗口，给自动化和回归用）：
-//!       whodunit.exe --scan <path>
-//!       whodunit.exe --types
-//! 还没接的：电源（M4）、端口（M3）、U 盘（M2）；句柄深扫的子进程隔离（plan D5）留到 Phase 1。
+//! 已接入：M1 文件/文件夹深扫（子进程隔离）、M2 U 盘卷占用、M3 端口、M4 电源、
+//! M5 谁在发声/谁在用麦、M6 GPU，以及 C5 一键提权重扫。无窗口 CLI 与 GUI 同一 exe。
 
 #![allow(non_snake_case)]
 
@@ -27,7 +24,7 @@ use whodunit_core::ports::{self, PortEntry};
 use whodunit_core::elevate;
 use whodunit_core::power::{self, PowerReport};
 use whodunit_core::usb;
-use whodunit_core::probe::{quick_check, QuickCheck, BUDGET_MS};
+use whodunit_core::probe::{capture_check, quick_check, CaptureCheck, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
 enum ElevMsg {
@@ -47,6 +44,9 @@ struct Whodunit {
     /// 首帧前那次初检的耗时（“打开即初检”的招牌数字）
     initial_ms: f64,
     rx: Option<Receiver<QuickCheck>>,
+    /// 麦克风（capture）会话：首帧后独立后台探测，不阻塞初检
+    capture: Option<CaptureCheck>,
+    capture_rx: Option<Receiver<CaptureCheck>>,
     /// 按 session instance id 的平滑峰值（`GetPeakValue` 是瞬时值，直接显示会闪 0）
     peaks: HashMap<String, f32>,
     dropped: Vec<String>,
@@ -105,6 +105,8 @@ impl Default for Whodunit {
             check: None,
             initial_ms: 0.0,
             rx: None,
+            capture: None,
+            capture_rx: None,
             peaks: HashMap::new(),
             dropped: Vec::new(),
             last_action: None,
@@ -158,12 +160,16 @@ impl Whodunit {
         });
     }
 
-    fn merge_peaks(&mut self, c: &QuickCheck) {
-        for s in &c.sessions {
+    fn merge_session_peaks(&mut self, sessions: &[Session]) {
+        for s in sessions {
             let cur = s.peak;
             let e = self.peaks.entry(s.instance_id.clone()).or_insert(0.0);
             *e = (*e * 0.75).max(cur);
         }
+    }
+
+    fn merge_peaks(&mut self, c: &QuickCheck) {
+        self.merge_session_peaks(&c.sessions);
     }
 
     fn refresh_now(&mut self) {
@@ -291,6 +297,12 @@ fn peak_of(peaks: &HashMap<String, f32>, s: &Session) -> f32 {
     peaks.get(&s.instance_id).copied().unwrap_or(s.peak)
 }
 
+/// VU 的显示电平：WASAPI 的 GetPeakValue 是静音前的流电平，静音后不会归零，
+/// 因此以 GetMute 为准把静音会话压到 0。
+fn display_peak(peaks: &HashMap<String, f32>, s: &Session) -> f32 {
+    if s.muted { 0.0 } else { peak_of(peaks, s) }
+}
+
 fn hex(v: usize) -> String {
     format!("{v:#x}")
 }
@@ -321,6 +333,24 @@ impl App for Whodunit {
                 }
             });
             self.rx = Some(rx);
+        }
+
+        // 麦克风（capture）枚举约 50 ms，放到后台独立线程：首帧先出来，结果随后补上。
+        if self.capture_rx.is_none() {
+            let (tx, rx) = channel();
+            let waker: Waker = ui.waker();
+            std::thread::spawn(move || {
+                audio::com_init();
+                loop {
+                    let cap = capture_check();
+                    if tx.send(cap).is_err() {
+                        break;
+                    }
+                    waker.wake();
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+            });
+            self.capture_rx = Some(rx);
         }
 
         // ---- 1b) M6 GPU：后台采样 2 s（PDH 计数器需要 400ms×多次，不进初检）----
@@ -385,9 +415,10 @@ impl App for Whodunit {
         }
 
         // ---- 4) 数据快照 ----
-        let (sessions, capture, timings, total_ms, over_budget, ep_active) = {
+        let capture = self.capture.clone();
+        let (sessions, timings, total_ms, over_budget, ep_active) = {
             let c = self.check.as_ref().expect("check 必然已初始化");
-            (c.sessions.clone(), c.capture_sessions.clone(), c.timings.clone(), c.total_ms, c.over_budget, c.endpoints_active)
+            (c.sessions.clone(), c.timings.clone(), c.total_ms, c.over_budget, c.endpoints_active)
         };
         let peaks_snapshot = self.peaks.clone();
         let dropped = self.dropped.clone();
@@ -439,7 +470,7 @@ impl App for Whodunit {
             // 卡片 1：谁在发声（M5，V0.1 亮点）
             ui.card().children(|ui| {
                 ui.heading(format!(
-                    "谁在发声 — {} 个会话 / {} 个活动输出端点（本次初检 {:.1} ms）",
+                    "谁在发声 — {} 个会话 / {} 个活动输出端点（最近刷新 {:.1} ms）",
                     sessions.len(),
                     ep_active,
                     total_ms
@@ -448,7 +479,8 @@ impl App for Whodunit {
                     ui.text("当前没有程序在出声").muted();
                 }
                 for s in &sessions {
-                    let p = peak_of(&peaks_snapshot, s);
+                    // WASAPI GetPeakValue 是静音前的流电平：VU 的视觉归零由 UI 按 GetMute 处理。
+                    let p = display_peak(&peaks_snapshot, s);
                     let who = if s.system_sounds {
                         "系统声音（归因不到进程）".to_string()
                     } else {
@@ -459,7 +491,11 @@ impl App for Whodunit {
                             ui.text(who.clone()).font_medium();
                             ui.text(format!("{} · {}", s.state, s.endpoint)).text_sm().muted();
                             ui.progress(f64::from(p));
-                            ui.text(format!("{:.3}", p)).text_sm().muted().mono();
+                            if s.muted {
+                                ui.text("已静音").text_sm().muted();
+                            } else {
+                                ui.text(format!("{:.3}", p)).text_sm().muted().mono();
+                            }
                             let label = if s.muted { "取消静音" } else { "静音" };
                             if ui.button(label).clicked() {
                                 toggle = Some((s.pid, !s.muted));
@@ -467,31 +503,40 @@ impl App for Whodunit {
                         });
                     });
                 }
-                ui.text("峰值是音量/静音之前的流电平：静音后数值不会归零，以「已静音 / 静音」按钮为准。")
+                ui.text("VU 显示静音后的有效电平：GetMute 为真时归零（WASAPI 原始 GetPeakValue 在静音后不会归零）。")
                     .text_sm()
                     .muted();
 
                 ui.separator();
-                ui.text(format!(
-                    "麦克风（capture）会话：{} 个 —— 只有 Active 且峰值 > 0 才算「有人在用麦」；空的时候通常只有系统声音占位。",
-                    capture.len()
-                ))
-                .text_sm();
-                for s in &capture {
-                    let p = peak_of(&peaks_snapshot, s);
-                    let who = if s.system_sounds {
-                        "系统声音（占位，归因不到进程）".to_string()
-                    } else {
-                        format!("{}  (PID {})", s.process, s.pid)
-                    };
-                    ui.key(format!("cap-{}", s.instance_id), |ui| {
-                        ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
-                            ui.text(who.clone()).text_sm();
-                            ui.text(format!("{} · {}", s.state, s.endpoint)).text_sm().muted();
-                            ui.progress(f64::from(p));
-                            ui.text(format!("{:.3}", p)).text_sm().muted().mono();
-                        });
-                    });
+                match &capture {
+                    None => {
+                        ui.text("麦克风（capture）会话：正在后台枚举…（不阻塞首帧初检）").text_sm().muted();
+                    }
+                    Some(cap) => {
+                        ui.text(format!(
+                            "麦克风（capture）会话：{} 个（后台探测 {:.1} ms{}）—— 只有 Active 且峰值 > 0 才算「有人在用麦」；空的时候通常只有系统声音占位。",
+                            cap.sessions.len(),
+                            cap.ms,
+                            if cap.over_budget { "，超过 300 ms 预算" } else { "" }
+                        ))
+                        .text_sm();
+                        for s in &cap.sessions {
+                            let p = peak_of(&peaks_snapshot, s);
+                            let who = if s.system_sounds {
+                                "系统声音（占位，归因不到进程）".to_string()
+                            } else {
+                                format!("{}  (PID {})", s.process, s.pid)
+                            };
+                            ui.key(format!("cap-{}", s.instance_id), |ui| {
+                                ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
+                                    ui.text(who.clone()).text_sm();
+                                    ui.text(format!("{} · {}", s.state, s.endpoint)).text_sm().muted();
+                                    ui.progress(f64::from(p));
+                                    ui.text(format!("{:.3}", p)).text_sm().muted().mono();
+                                });
+                            });
+                        }
+                    }
                 }
             });
 
@@ -829,6 +874,14 @@ impl App for Whodunit {
                 for t in &timings {
                     ui.text(format!("{}：{:.2} ms — {}", t.name, t.ms, t.detail)).text_sm();
                 }
+                if let Some(cap) = &capture {
+                    ui.text(format!(
+                        "麦克风会话（后台，不计入首帧）：{:.2} ms — {} 个 capture 会话",
+                        cap.ms,
+                        cap.sessions.len()
+                    ))
+                    .text_sm();
+                }
             });
         });
         });
@@ -901,6 +954,16 @@ impl App for Whodunit {
             if let Some(c) = latest {
                 self.merge_peaks(&c);
                 self.check = Some(c);
+            }
+        }
+        if let Some(rx) = &self.capture_rx {
+            let mut latest: Option<CaptureCheck> = None;
+            while let Ok(c) = rx.try_recv() {
+                latest = Some(c);
+            }
+            if let Some(c) = latest {
+                self.merge_session_peaks(&c.sessions);
+                self.capture = Some(c);
             }
         }
         if let Some(rx) = &self.volume_rx {
@@ -990,6 +1053,30 @@ mod tests {
         app.drain_elev();
         assert!(app.scan_report.is_none());
         assert_eq!(app.elevate_pending.as_deref(), Some("scan"));
+    }
+
+    fn sample_session(muted: bool) -> Session {
+        Session {
+            endpoint: "Speakers".into(),
+            pid: 42,
+            process: "sample.exe".into(),
+            active: true,
+            state: "Active",
+            muted,
+            peak: 0.37,
+            instance_id: "sample-session".into(),
+            system_sounds: false,
+        }
+    }
+
+    #[test]
+    fn muted_session_vu_is_forced_to_zero() {
+        let s = sample_session(false);
+        let mut peaks = HashMap::new();
+        peaks.insert(s.instance_id.clone(), 0.8);
+        assert_eq!(display_peak(&peaks, &s), 0.8);
+        assert_eq!(display_peak(&HashMap::new(), &s), 0.37);
+        assert_eq!(display_peak(&peaks, &sample_session(true)), 0.0);
     }
 }
 
@@ -1219,6 +1306,20 @@ fn main() -> Result<(), cpui::Error> {
         Some("--excluded") => {
             for r in ports::excluded_ranges() {
                 println!("{}/{} {}-{}{}", r.proto, r.family, r.start, r.end, if r.system_managed { "  *" } else { "" });
+            }
+            return Ok(());
+        }
+        Some("--probe") => {
+            let c = quick_check();
+            println!("首帧初检：{:.2} ms{}", c.total_ms, if c.over_budget { "（超过 300 ms 预算）" } else { "" });
+            for t in &c.timings {
+                println!("  {}：{:.2} ms — {}", t.name, t.ms, t.detail);
+            }
+            println!("  活动输出端点：{} · 输出会话：{}", c.endpoints_active, c.sessions.len());
+            let cap = capture_check();
+            println!("后台麦克风探测：{:.2} ms — {} 个 capture 会话", cap.ms, cap.sessions.len());
+            for s in &cap.sessions {
+                println!("  {:<7} {:<24} {:<9} peak={:.4}  {}", s.pid, s.process, s.state, s.peak, s.endpoint);
             }
             return Ok(());
         }

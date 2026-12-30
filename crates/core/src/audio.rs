@@ -137,7 +137,10 @@ pub fn endpoints(flow: EDataFlow, all_states: bool) -> Vec<Endpoint> {
 
 /// 当前所有活动 render 会话（按端点 × 会话展平）
 pub fn sessions(flow: EDataFlow) -> Vec<Session> {
-    let names: HashMap<u32, String> = crate::process::names();
+    // 音频会话通常只有几个 PID；按需查询，避免每次刷新都扫描整机进程表。
+    // 如果个别 PID 无法直接查询（受保护进程），再惰性回退到一次整机 Toolhelp 快照。
+    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut fallback_names: Option<HashMap<u32, String>> = None;
     let mut rows = Vec::new();
     let Ok(en) = enumerator() else { return rows };
     let Ok(coll) = (unsafe { en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }) else { return rows };
@@ -170,7 +173,18 @@ pub fn sessions(flow: EDataFlow) -> Vec<Session> {
             let process = if pid == 0 {
                 "系统声音".to_string()
             } else {
-                names.get(&pid).cloned().unwrap_or_else(|| "?".into())
+                names
+                    .entry(pid)
+                    .or_insert_with(|| {
+                        crate::process::name_for_pid(pid).unwrap_or_else(|| {
+                            fallback_names
+                                .get_or_insert_with(crate::process::names)
+                                .get(&pid)
+                                .cloned()
+                                .unwrap_or_else(|| "?".into())
+                        })
+                    })
+                    .clone()
             };
             rows.push(Session {
                 endpoint: ep_name.clone(),

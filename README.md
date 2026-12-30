@@ -22,7 +22,7 @@
 | [`docs/spikes/power.md`](docs/spikes/power.md) | **Spike B 报告**：电源四件套实测（哪些要提权、与 `powercfg` 逐条对齐、结构体布局与 `Size` 语义坑） |
 | [`docs/spikes/audio.md`](docs/spikes/audio.md) | **Spike D 报告**（M5）：音频会话实测 —— 静音后 `GetPeakValue` **不归零**、`PID 0` 系统声音也会出声、端点/会话/麦克风枚举 |
 | [`docs/spikes/ui-bakeoff.md`](docs/spikes/ui-bakeoff.md) | **UI 栈对比**：本机实量 CPUI vs GPUI vs Slint（体积/启动/内存/是否用 GPU）+ 生态与许可对比 |
-| [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（初检 20–27 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
+| [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（首帧初检约 10 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
 | [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | **Win10 19044 基线（通过）**：v1 报告空白 → 查出动态 CRT 硬依赖（已改 `+crt-static`）；v2 全项通过，并对比 Win10/Win11 差异（`File` 索引 37 vs 42） |
 | [`docs/spikes/gpu.md`](docs/spikes/gpu.md) | **Spike C / M6 报告**：PDH GPU Engine + DXGI LUID→型号；实测游戏与浏览器的 GPU 归因 |
 | [`docs/spikes/usb.md`](docs/spikes/usb.md) | **Ventoy U 盘实测**：F: exFAT / G: FAT 识别、exFAT 文件 ID 后备查询、写锁命中与释放后消失；安全弹出未实现 |
@@ -45,7 +45,7 @@
 
 1. **音频输出切换与麦克风实时占用** ✅ 用户已实测通过，详情见 `docs/spikes/audio.md`。
 2. **UI 原型已跑通（CPUI）** ✅：
-   - 打开即初检（20–27 ms）、“谁在发声”+一键静音；
+   - 打开即初检（首帧约 10 ms，麦克风后台补全）、“谁在发声”+一键静音（静音后 VU 归零）；
    - **M1 句柄深扫**（子进程隔离 + 进度 + 取消，本机非管理员约 6.5 s，占用者表 + 熔断/权限不足提示；CI 真实跨进程回归验证占用命中与释放消失）；
    - **M3 端口**（TCP/UDP × IPv4/IPv6，`--ports`/`--listening`）；
    - **M4 电源**（`--power`：LastWakeTime 换算、wake_armed；45/50 如实标“需管理员”）；非空唤醒历史已拿到；

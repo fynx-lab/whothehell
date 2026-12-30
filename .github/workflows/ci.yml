@@ -50,4 +50,5 @@ jobs:
         shell: pwsh
         run: |
           .\target\release\whodunit.exe --types
+          .\target\release\whodunit.exe --probe
           .\target\release\whodunit.exe --listening | Select-Object -First 5

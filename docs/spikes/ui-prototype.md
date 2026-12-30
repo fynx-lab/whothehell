@@ -295,8 +295,9 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - UI 音频卡片新增「麦克风（capture）会话」区：进程/状态/端点/峰值，注明**只有 Active 且峰值 > 0 才算「有人在用麦」**；
   空闲时只有系统声音占位（归因不到进程）；
 - CLI：`whodunit --capture`；
-- 实测：本机 3 个 capture 会话（全是系统声音 Inactive）；**初检从 20–30 ms 升到 71 ms**
+- 实测：本机 3 个 capture 会话（全是系统声音 Inactive）；当时**初检从 20–30 ms 升到 71 ms**
   （仍远低于 300 ms 预算；capture 枚举 + 端点扩容是成本）；GUI 内存跳到 ~38 MB（GPU 后台采样 + PDH 缓冲）；
+  → **2026-12-30 已把 capture 拆到首帧后的后台探测，并去除整机进程快照；首帧回到约 10 ms，见 §16**。
 - 待验：真实 app 占用麦克风（Teams / 微信 / 浏览器录音）→ 需要你开一次麦；
 - 另注：本次截图里出现了 `Headphones (Realtek(R) Audio)` 活动端点（看起来你插了耳机）—— 多输出并存场景可以验了。
 
@@ -326,4 +327,15 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
   + 「刷新 GPU 采样」按钮；采样在后台线程（约 3.4 s），**不进 300 ms 初检**；
 - CLI：；
 - 详细报告与实测（Overwatch.exe 独显 3D 36.6%、QQ Copy、核显上的 FlClash/herdr-app/explorer、System Copy 0.4%）见 ****。
+
+---
+
+## 16. 首帧初检优化 + 静音 VU 归零（2026-12-30）
+
+- **首帧只同步输出侧**：`probe::quick_check()` 只查活动 render 端点 + render 会话；capture 枚举拆为 `probe::capture_check()`，由 UI 独立后台线程在首帧后立即探测并汇入（`Whodunit.capture`）。
+- **音频归因不再拉整机进程表**：`audio::sessions` 改为按会话 PID 调 `process::name_for_pid`（`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW`）；仅在个别 PID 查询失败时惰性回退 Toolhelp 快照。
+- **本机实测**：`whodunit --probe` 首帧初检 **约 10–11 ms**（3 个活动端点、4 个输出会话）；麦克风后台探测 **约 2 ms**（3 个 capture 会话）；GUI 截图徽标显示 9.6 ms；窗口可见 274 ms（脚本 Start-Process 口径），WorkingSet 38.2 MB。
+- **静音 VU**：渲染会话 `muted == true` 时 UI 强制显示 0 并标「已静音」，不再展示静音前的 `GetPeakValue`；新增单元测试 `muted_session_vu_is_forced_to_zero`。
+- **CLI**：新增 `whodunit --probe`，输出首帧探针明细、会话数与后台 capture 耗时/明细（便于回归和性能对比）。
+- 说明：首帧 10 ms 是本机暖机后多次实测；冷启动或系统忙时可能高几十毫秒，仍远低于 300 ms 预算。
 
