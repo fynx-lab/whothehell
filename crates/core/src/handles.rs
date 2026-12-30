@@ -799,6 +799,10 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
 /// 子进程侧（）：跑深扫并把结果按行协议写到 stdout。
 pub fn run_scan_worker(path: &str) {
     use std::io::Write;
+    // 提权父进程创建的 worker 不假设特权位已继承；需要时显式启用 SeDebug。
+    if crate::elevate::is_elevated() {
+        let _ = crate::elevate::enable_debug_privilege();
+    }
     let out = std::io::stdout();
     let mut w = out.lock();
     // "vol:<serial>" → 卷级扫描（M2 U 盘）；否则按路径找占用者

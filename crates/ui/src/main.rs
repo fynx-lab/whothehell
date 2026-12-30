@@ -1011,7 +1011,10 @@ fn main() -> Result<(), cpui::Error> {
             let _ = elevate::enable_debug_privilege();
             match kind {
                 "scan" => {
-                    let rep = handles::find_holders(&arg);
+                    // 高权限主进程只负责协调，真正可能阻塞的句柄探测仍在受 15s 上限
+                    // 保护的子进程内完成；vol:<serial> 也由同一 worker 处理。
+                    let cancel = AtomicBool::new(false);
+                    let rep = handles::find_holders_subprocess(&arg, &cancel, &mut |_, _| {});
                     if let Err(e) = handles::write_wire_file(&rep, &out) {
                         eprintln!("写入提权扫描结果失败：{e}");
                     }
@@ -1145,7 +1148,9 @@ fn main() -> Result<(), cpui::Error> {
                             "卷 {} · {} · {} · serial={:#010x} · {} · removable={}",
                             v.drive, v.drive_type, v.file_system, v.serial, v.device_path, v.removable
                         );
-                        let rep = handles::find_holders_on_volume(v.serial, &mut |_, _| {});
+                        let target = format!("vol:{}", v.serial);
+                        let cancel = AtomicBool::new(false);
+                        let rep = handles::find_holders_subprocess(&target, &cancel, &mut |_, _| {});
                         print_report(&rep);
                     }
                 }

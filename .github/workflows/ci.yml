@@ -17,6 +17,17 @@ jobs:
         run: cargo build --release --workspace
       - name: Unit tests
         run: cargo test --workspace --release
+      - name: Release size gate (hard limit 20 MiB)
+        shell: pwsh
+        run: |
+          $exe = Get-Item target\release\whodunit.exe
+          $mib = [math]::Round($exe.Length / 1MB, 2)
+          Write-Host "whodunit.exe: $mib MiB"
+          if ($exe.Length -gt 20MB) { throw "超过产品计划中的 20 MiB 硬门槛" }
+          if ($exe.Length -gt 12MB) { Write-Warning "超过 12 MiB 目标值（未超过硬门槛）" }
+      - name: Live handle regression (NTFS file)
+        shell: pwsh
+        run: .\spikes\samples\verify-live-handles.ps1
       - name: Set up MSVC tools (for dumpbin)
         uses: ilammy/msvc-dev-cmd@v1
       - name: Gate — 禁止动态 CRT（VCRUNTIME140 / api-ms-win-crt-*）

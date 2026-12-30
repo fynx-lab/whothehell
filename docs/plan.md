@@ -168,44 +168,41 @@
 
 ### 3.1 技术栈（数据来自 03 号文档）
 
-**首选：Rust + Slint（次选 C++ + Slint，若 Kyna Player 已是 C++/Slint 则优先复用工具链）**
+**当前选择：Rust + CPUI 0.4.x（2026-12-26 Q3 拍板）**。本机框架对比见 `docs/spikes/ui-bakeoff.md`，当前 CPUI 原型见 `docs/spikes/ui-prototype.md`。下表保留此前筛选 Slint 时引用的第三方基准，作为历史记录；它并非当前实现的性能数据。
+
+**原方案：Rust + Slint（已被 CPUI 取代）**
 
 | 候选 | 二进制 | 页面 RSS | 暖启动首帧 | 结论 |
 |---|---:|---:|---:|---|
-| Slint（zsui 基准，Full App 档） | 9.84 MiB | 24.69 MiB | 70 ms | ✅ **首选** |
+| Slint（zsui 基准，Full App 档） | 9.84 MiB | 24.69 MiB | 70 ms | 历史候选 |
 | Iced（同上） | 4.09 MiB | 21.00 MiB | 101 ms | 备选（表格/菜单人机工程较弱） |
 | eframe/egui（同上） | 5.63 MiB | 100.32 MiB | 553 ms | ❌（另一基准测其为 12–17 MB，数据矛盾，但两份都不支持它最合适） |
 | Tauri 2 / WebView2（同上） | 2.65 MiB* | 347.27 MiB | 421 ms | ❌ 量级不合格 |
 | Win32 自绘（ZSUI 参照） | 1.27 MiB | 18.23 MiB | 65 ms | ⚠️ 退路（体积最优，需自研 UI 层） |
 
-- Slint 许可已核实为三选一（Royalty-free / GPLv3 / 商业），官方 FAQ 明确**自有源码可继续用 MIT/Apache**；采用前需逐条读 Royalty-free 2.0 并落实署名字样（正好放"关于"页）。
-- 决策触发条件：Phase 0 结束时若 Slint 方案实测**二进制 > 20 MB 或 冷启动 > 800 ms**，退到"Win32 自绘"路线再评估。
+- Slint 许可已核实为三选一（Royalty-free / GPLv3 / 商业），官方 FAQ 明确自有源码可继续用 MIT/Apache；这是备选方案的历史调研。
+- 当前 CPUI 采用 Apache-2.0 许可证；自有代码 MIT，发布时保留第三方许可信息。本机原型体积、启动与内存数据见 `docs/spikes/ui-prototype.md`。
 
 ### 3.2 架构
 
 ```
-┌ ui（Slint）────────────────────────────────┐
-│ 首页(初检卡片) / 模块页 / 证据表 / 处置确认 │
-└───────────────┬─────────────────────────────┘
-        ┌───────▼────────┐   ┌──────────────┐
-        │ app: 编排/初检  │◀──│ cli（同 core）│
-        │ Action 护栏/日志 │   └──────────────┘
-        └───────┬────────┘
-   ┌────────────▼─────────────┐
-   │ core（纯逻辑，无 Win32）  │  Finding / Evidence / Action / RiskFlags / Reporter
-   └────────────┬─────────────┘
-   ┌────────────▼──────────────────────────────────────────┐
-   │ platform-win32：detector 适配器                        │
-   │  filelock(RM+HT) · removable · port · power · audio    │
-   │  gpu · privacy · helper(进程查询/提权/保护名单/路径归一) │
-   │  scan-host.exe（句柄深扫隔离进程，预算+可取消）          │
-   └────────────────────────────────────────────────────────┘
+┌ crates/ui：CPUI GUI + CLI ──────────────────────────────┐
+│ 首页廉价初检 / 模块卡片 / 深扫进度与取消 / 结果提示       │
+└─────────────────────┬───────────────────────────────────┘
+          ┌───────────▼────────────────────────────────┐
+          │ crates/core：Windows 探测与结果类型          │
+          │ handles / usb / ports / power / audio / gpu │
+          │ elevate / process / probe                    │
+          └───────────┬────────────────────────────────┘
+                      │ 深扫单独启动本程序
+          ┌───────────▼────────────────────────────────┐
+          │ whodunit.exe --scan-worker（15 s 上限）       │
+          └────────────────────────────────────────────┘
 ```
 
-- **core 不含 `<windows.h>` / `windows` crate**，可用纯单元测试覆盖合并、去重、风险分级、报告格式（wholock 的做法值得照抄）。
-- 每个 detector 实现统一契约：`id`、`cost_class(cheap|deep)`、`requires_admin`、`scan(ctx) -> Finding`、`actions() -> [Action{kind, risk, requires_confirm}]`。
-- 深扫（句柄表）**永远在子进程**：预算超时即截断并在结果里标注"可能不全 + 已扫描 N 个句柄"。
-- 采样器（GPU/音频/IO）在后台线程，UI 只读不可变快照。
+- 当前 `crates/core` 包含 Win32 FFI 和 `windows` crate，UI 不直接实现各类探测；GUI 与 CLI 同一 exe，核心探测可复用。
+- 深扫在子进程中执行，带进度、取消和整体 15 s 上限；超时或权限不足时报告可能不全。USB 的 GUI/CLI 卷级扫描和提权重扫也使用此路径。
+- GPU、音频和电源探测在后台线程生成数据，UI 读取快照。之前规划的统一 Finding/Action 契约仍未实现。
 
 ### 3.3 性能红线（进 CI 门禁）
 
@@ -248,7 +245,7 @@
 
 **目标**：把所有"待验证"变成"已核实"；宁可在这里砍功能，也不要在 UI 里翻车。
 
-1. **建仓与纪律**：`git init`；`docs/` 入库；写 `CONTRIBUTING`/`SECURITY`；开 GitHub Actions（build + test + 体积门禁 + VirusTotal 门禁骨架）。
+1. **建仓与纪律**：仓库、`CONTRIBUTING`/`SECURITY` 已建；GitHub Actions 已包含 Windows 构建、单元测试、实际进程句柄回归、20 MiB 体积门禁与静态 CRT 门禁。VirusTotal 检测、签名与发布流程尚未落地。
 2. **Spike A — 句柄深扫**（最大技术风险）
    - 过关：7 个场景全部符合预期（见 02 号文档 F1 的验收表）；全表扫描期间遇阻塞句柄不挂起；Defender 全盘扫描 0 检出；非管理员/管理员结果差异符合预期。
    - 产出：`docs/spikes/handle-scan.md`（耗时分布、命中率、误报、截断行为、预算取值建议）。
@@ -260,7 +257,7 @@
 5. **Spike D — 音频会话**
    - 过关：多标签浏览器 + 播放器 + 静音的会话 三者状态区分正确；一键静音后 `GetMute=true`（⚠️ 实测 2026-12-26：**`GetPeakValue` 不会归零**，VU 视觉归零由 UI 按 `GetMute` 处理；`PID 0` 系统声音会话可能 Active 且带峰值且归因不到进程）；多输出设备（HDMI/蓝牙）都能枚举到；顺带验证 Capture 会话能否用于麦克风实时占用。
 6. **基线样本库**：准备 10 个可复现的"真实占用"样本（PowerShell 写锁、只读打开、VS 构建锁、WSL/Docker、Excel 打开 U 盘文件、视频播放器、Vite 开发服、Hyper-V 保留端口、`PowerCreateRequest` 测试程序、Chrome 播放音频），全部脚本化 —— 它们同时是**自动化测试资产**。
-7. **UI 栈验证**：Slint 跑一个含"卡片 + 虚拟化表格 + 右键菜单 + 深浅色 + 中文/英文 + 125%/150% DPI"的骨架，量出体积/启动/RSS 并与 3.3 红线比对。
+7. **UI 栈验证**：采用 CPUI；卡片、滚动、音频会话、中文显示与启动实测见 `docs/spikes/ui-prototype.md`。虚拟化表格、右键菜单、深浅色、双语与 125%/150% DPI 验证仍待完成，并需重新测量完整 UI 的体积、启动及 RSS。
 8. **竞品亲测**：把 PowerToys File Locksmith、Handle、wholock、TCPView、`powercfg` 在同样 10 个样本上跑一遍，产出**实测对比表**（这张表既是产品设计依据，也是未来首发帖最有说服力的素材）。
 
 **退出条件**：Spike A/B 全过；C/D 至少 C 过；UI 栈实测进红线；10 个样本自动化可跑。
