@@ -78,13 +78,13 @@ struct HandleInfoEx {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FileIdInfoData {
     VolumeSerialNumber: u64,
     FileId: [u8; 16],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileIdentity {
     Extended(FileIdInfoData),
     /// GetFileInformationByHandle supports volumes whose FileIdInfo query returns ERROR_INVALID_PARAMETER.
@@ -519,6 +519,44 @@ pub fn find_holders_on_volume(volume_serial: u32, progress: &mut dyn FnMut(usize
         id.map(|i| i.serial() == volume_serial).unwrap_or(false)
     });
     rep
+}
+
+pub fn diagnose_pid_file(pid: u32, path: &str) -> String {
+    use std::fmt::Write as _;
+    let expected = target_file_id(path);
+    let mut out = format!("target-id={expected:?}\n");
+    let Some(file_idx) = file_type_index() else { return out + "File type index unavailable" };
+    let entries = enumerate_handles();
+    let candidates: Vec<_> = entries.iter().filter(|e| e.UniqueProcessId == pid as usize && e.ObjectTypeIndex == file_idx).collect();
+    let mut procs = ProcHandles::new();
+    let opened = procs.open(pid).is_some();
+    let _ = writeln!(out, "pid={pid} file-type={file_idx} entries={} opened={opened}", candidates.len());
+    let mut q = Probe::new();
+    let mut dup_ok = 0;
+    let mut ids = 0;
+    let mut matches = 0;
+    let mut timeouts = 0;
+    for e in candidates {
+        let Some(dup) = procs.dup(pid, e.HandleValue) else { continue };
+        dup_ok += 1;
+        let result = q.probe(dup, WANT_FILEID, PER_PROBE_TIMEOUT);
+        if let Some(v) = result {
+            if let Some(id) = v.id {
+                ids += 1;
+                if expected.as_ref().is_ok_and(|want| *want == id) {
+                    matches += 1;
+                    let _ = writeln!(out, "match handle={:#x} identity={id:?}", e.HandleValue);
+                } else if ids <= 3 {
+                    let _ = writeln!(out, "sample handle={:#x} identity={id:?}", e.HandleValue);
+                }
+            }
+        } else {
+            timeouts += 1;
+        }
+        unsafe { CloseHandle(dup) };
+    }
+    let _ = writeln!(out, "duplicate={dup_ok} identities={ids} matches={matches} timeouts={timeouts}");
+    out
 }
 
 /// 句柄表深扫的公共内核： 决定一个候选句柄是否算命中（FileId 精确匹配 / 卷序列号匹配）。

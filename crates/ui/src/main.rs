@@ -1184,6 +1184,12 @@ fn main() -> Result<(), cpui::Error> {
             }
             return Ok(());
         }
+        Some("--diagnose-pid-file") => {
+            if let (Some(pid), Some(path)) = (args.get(1).and_then(|p| p.parse::<u32>().ok()), args.get(2)) {
+                println!("{}", handles::diagnose_pid_file(pid, path));
+            }
+            return Ok(());
+        }
         Some("--types") => {
             println!("{:?}", handles::type_index_info());
             return Ok(());

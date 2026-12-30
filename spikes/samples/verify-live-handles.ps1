@@ -10,6 +10,8 @@ try {
     $holderPid = $PID
     $during = & $exe --scan $scratch 2>&1 | Out-String
     if ($during -notmatch "(?m)^\s*$holderPid\s+(pwsh|powershell)\.exe") {
+        Write-Host "诊断：当前 PowerShell PID $holderPid，进程 $((Get-Process -Id $holderPid).ProcessName)"
+        & $exe --diagnose-pid-file $holderPid $scratch | Write-Host
         throw "深扫未找到当前进程 PID $holderPid。输出：`n$during"
     }
     Write-Host "占用期间命中 PID $holderPid"
