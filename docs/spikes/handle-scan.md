@@ -1,6 +1,6 @@
 # Spike A — 句柄深扫验证报告（Phase 0）
 
-> 状态：**部分通过（Win11 非提权+提权、Win10 19044 双基线已做；仍缺 5 个真实用户样本、Defender 全盘扫描）**
+> 状态：**部分通过（Win11 非提权+提权、Win10 19044 双基线已做，4 路并行后约 2.2–2.5 s；发布 exe Defender 自定义扫描 0 检出；仍缺 5 个真实用户样本；整盘扫描不作为门禁）**
 > 日期：2026-12-26 ｜ 机器：`ZI-MSI`，Windows 11 **10.0.26300.10251**（x64）
 > 权限：先后跑了**非提权**与**提权**（UAC，`ZI-MSI\zi`）两轮；**Win10 19044.3031 基线已通过**（见 `win10-baseline.md`）
 > 工具：`spikes/spike0`（Rust 1.96 / `x86_64-pc-windows-msvc`，零外部依赖，纯 `extern "system"` FFI）
@@ -21,7 +21,7 @@
 | 通道 A（Restart Manager）够用吗？ | ❌ 不够，但**比文档预期强**：写锁命中、**只读打开也命中**（见 §3.1，与 02 号文档 §F1 的假设相反）；**目录直接 rc=5** |
 | 通道 A + B 组合 | ✅ 互补成立：A 快（0.33–0.66 s，官方 API）但**不支持目录**；B 慢（~3.8 s）但目录/只读/WSL 都能定位 |
 | 提权后提升多少？ | 中间的：**打不开的进程句柄从 ≈ 6 000 降到 2 235**（仍不是 0），但单次耗时反而升到 **4.7 s**（可见进程更多 → 候选与阻塞句柄更多） |
-| Defender 扫自己的 exe | ✅ 非提权的自定义扫描（`MpCmdRun -Scan -ScanType 3 -File`）两个 exe 均 **found no threats**；全盘扫描待做 |
+| Defender 扫自己的 exe | ✅ 非提权的自定义扫描（`MpCmdRun -Scan -ScanType 3 -File`）两个 exe 均 **found no threats**；2026-12-30 对 `dist\whodunit.exe` 再次自定义扫描 **found no threats**；整盘扫描不作为发布门禁 |
 
 ---
 
@@ -169,7 +169,7 @@ File 类型句柄（PID>0） : 18654      已取名 : 14017
 3. **按 PID 熔断是必需的**（上面 §3.2 的数字）：单进程（如 TortoiseGit 缓存）就可能贡献上百个阻塞句柄。
 4. **PowerShell 5.1 脚本必须 UTF-8 with BOM**：无 BOM 时中文注释被按 GBK 解读，`param(...)` 直接解析失败（`UnexpectedToken`）。
 5. `NtQueryObject(ObjectTypesInformation)` 的条目 stride = `104 + align8(TypeName.MaximumLength)`，起始偏移 8（ULONG 后 4 字节对齐填充）；用 `TypeIndex` 字段反查验证过（`File`→42 与句柄统计自洽）。
-6. **`MpCmdRun.exe -Scan -ScanType 3 -File <exe> -DisableRemediation` 可以非提权跑自定义扫描**（结果输出 `Scanning ... found no threats`），适合当 CI 的杀软门禁原语；全盘扫描还是要单独安排。
+6. **`MpCmdRun.exe -Scan -ScanType 3 -File <exe> -DisableRemediation` 可以非提权跑自定义扫描**（结果输出 `Scanning ... found no threats`），适合当 CI 的杀软门禁原语；2026-12-30 对 `dist\whodunit.exe` 实测 found no threats。整盘扫描不作为门禁。
 7. **测试夹具要记子进程**：`s03-dir-lock.ps1` 会用 `Start-Process` 拉子进程，杀父不杀孙会留下“幽灵占用者”（本报告提权轮里就看到了）。
 
 ---
@@ -191,7 +191,7 @@ File 类型句柄（PID>0） : 18654      已取名 : 14017
 ## 6. 还没做的（退出条件未满足部分）
 
 - [x] **管理员对照**（2026-12-26 已做，见 §3.4；提权需 UAC 确认，用 `run-elevated-spike.ps1` + `launch-elevated.sh` 一键启动）
-- [x] **Defender 自定义扫描**（非提权，`MpCmdRun -ScanType 3` 两个 exe 均 0 检出）；**全盘扫描**仍未做
+- [x] **Defender 自定义扫描**（非提权，`MpCmdRun -ScanType 3` 两个 exe 均 0 检出；2026-12-30 `dist\whodunit.exe` 再次 found no threats）；整盘扫描不作为发布门禁
 - [x] **Win10 19044 基线**（2026-12-27 通过，19044.3031 / IoT LTSC 2021 / 提权）：`File` 索引 = **37**（Win11=42）、通道 A/B 三条对照逐条复现、1 个阻塞句柄被熔断未挂起、耗时 0.37–0.43 s（小机器句柄只有 3.9 万）—— 详见 `win10-baseline.md`
 - [ ] **5 个真实用户样本**（≥90% 命中率）—— 需要真人，脚本替代不了。
 - [ ] 更多占用形态：**纯 Section（内存映射）**（2026-12-30 已构造：深扫确实 0 命中，见 §3.5；本地删除仍成功，优先级降低）、删除挂起（delete-pending）、网络共享句柄、U 盘（F2）。

@@ -245,9 +245,9 @@
 
 **目标**：把所有"待验证"变成"已核实"；宁可在这里砍功能，也不要在 UI 里翻车。
 
-1. **建仓与纪律**：仓库、`CONTRIBUTING`/`SECURITY` 已建；GitHub Actions 已包含 Windows 构建、单元测试、实际进程句柄回归、20 MiB 体积门禁与静态 CRT 门禁。VirusTotal 检测、签名与发布流程尚未落地。
+1. **建仓与纪律**：仓库、`CONTRIBUTING`/`SECURITY` 已建；GitHub Actions 已包含 Windows 构建、单元测试、实际进程句柄回归、20 MiB 体积门禁与静态 CRT 门禁。VirusTotal 检测、签名与发布流程尚未落地。2026-12-30：发布候选 `dist/whodunit.exe` 的 Defender 自定义扫描（`MpCmdRun -ScanType 3 -File ... -DisableRemediation`）**found no threats**。
 2. **Spike A — 句柄深扫**（最大技术风险）
-   - 过关：7 个场景全部符合预期（见 02 号文档 F1 的验收表）；全表扫描期间遇阻塞句柄不挂起；Defender 全盘扫描 0 检出；非管理员/管理员结果差异符合预期。
+   - 过关：7 个场景全部符合预期（见 02 号文档 F1 的验收表）；全表扫描期间遇阻塞句柄不挂起；Defender 对**发布 exe** 自定义扫描 0 检出；非管理员/管理员结果差异符合预期。整盘扫描不作为发布门禁（2026-12-30 口径修正：整盘扫描检查的是个人机无关文件，不能证明本工具正确性）。
    - 产出：`docs/spikes/handle-scan.md`（耗时分布、命中率、误报、截断行为、预算取值建议）。
 3. **Spike B — 电源四件套**（第二大风险）
    - 过关：`GetPowerRequestList` / `SystemWakeSource` / `WakeTimerList` 的结果与 `powercfg /requests|/lastwake|/waketimers` **逐条一致**；**Win10 1904x 与 Win11 26200 均通过**（✅ 2026-12-27：Win10 19044.3031 + Win11 26300 均已对照一致，见 `docs/spikes/win10-baseline.md`）。
@@ -269,7 +269,7 @@
 - **权限体验**：默认普通权限启动；结果区就地提示“以管理员重扫可看到 N 个系统进程”；提权后保留上下文。
 - **信任建设**：纯开源（推荐 MIT/Apache-2.0），README 顶部直接写"不常驻 / 不联网 / 不装驱动 / 不留服务"，并贴 VirusTotal 结果与构建说明。
 - **内测**：找 5–8 个真实用户（至少 2 个非开发者）做 3 个任务的可用性测试——"删不掉的文件夹 / U 盘弹不出 / 谁在放音乐"，记下每一次犹豫的地方。
-- **退出条件**：10 个基线样本全部在 GUI+CLI 通过；体积/启动/RSS/p95 进红线；Defender + 火绒（如可得）+ 至少 2 家在线引擎 0 误报；有签名。
+- **退出条件**：10 个基线样本全部在 GUI+CLI 通过；体积/启动/RSS/p95 进红线；**发布 exe 的 Defender 自定义扫描 0 检出 + 至少 2 家在线引擎（VirusTotal）0 误报**；有签名。整盘扫描不是门禁（只有干净虚拟机全套测试才可选）。
 
 ### Phase 2：社区首发与最小验证
 

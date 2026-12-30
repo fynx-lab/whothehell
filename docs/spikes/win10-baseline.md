@@ -83,7 +83,7 @@ Win10 的 7 条 `GetPowerRequestList` 全部是 **`PowerRequestCount = 0`** 的�
 | Spike B：45/50 在双基线上是否可用 | ✅ 均需管理员、均成功；`LastWakeTime`/`SystemWakeSource` 免提权在 Win11 已测；Win10 本轮提权下 `Count=0` 与 `powercfg /lastwake` 一致 |
 | Spike D：双基线音频会话枚举 | ✅ Win10 与 Win11 都能枚举端点/会话 |
 | Win10 19044 双基线 | ✅ **本轮通过**（19044.3031） |
-| 仍在缺 | 5 个真实用户样本；Defender 全盘扫描；纯 Section 映射、delete-pending、网络共享、U 盘；麦克风实时占用（需带麦 app）；提权下非空唤醒历史（两台机器都没睡过） |
+| 仍在缺 | 5 个真实用户样本；纯 Section 映射、delete-pending、网络共享、U 盘；麦克风实时占用（需带麦 app）；提权下非空唤醒历史（两台机器都没睡过）。Defender 全盘扫描不作为发布门禁（发布 exe 自定义扫描已 0 检出）。 |
 
 ## 5. 要写进构建规范的一条（已同步 03 号文档）
 

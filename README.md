@@ -52,7 +52,7 @@
    - **C5 权限礼仪**：一键提权重扫 / 刷新电源（ShellExecuteW runas + worker 自启 SeDebugPrivilege，打不开 6100→2400）；
    - **M2 U 盘**：识别多分区 Ventoy USB（F: exFAT / G: FAT），文件级和卷级占用检测已在提权/非提权下实测通过；卷级结果按文件句柄/目录句柄/Restart Manager 分组，explorer.exe 有专项“不要结束进程”文案；安全弹出（`CM_Request_Device_Eject`）与移除策略已实现并在 F: 上实测：**GUI 二次确认后成功弹出，S1 写锁时拒绝弹出**；固定盘 D: 拒绝路径也验证；详见 `docs/spikes/usb.md`；
    - **M6 GPU / capture 麦克风**：已接入（GPU 含引擎利用率、Running Time 窗口活跃毫秒、进程专用显存占用，可抓到只占显存无引擎活动的进程）；音频输出切换及浏览器开麦由用户实测通过。下一步继续补 M2 弹出链路与产品验收。
-3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；剩余：**5 个真实用户样本**、Defender 全盘扫描门禁、未覆盖的占用形态（纯 Section、delete-pending、网络共享）。
+3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；Defender 自定义扫描对 `dist\whodunit.exe` **found no threats**（2026-12-30）；剩余：**5 个真实用户样本**、未覆盖的占用形态（纯 Section、delete-pending、网络共享）。整盘扫描不作发布门禁。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
 > 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。
