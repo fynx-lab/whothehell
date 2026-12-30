@@ -24,6 +24,34 @@
 
 这证实了 exFAT 的文件级与卷级扫描都能工作；普通权限下仍有约 6300 个句柄打不开、约 64 个阻塞 PID 被熔断，**结果可能不全**，不能把 0 命中理解为「可直接拔盘」。
 
+## 复测脚本（2026-12-30）
+
+真实 U 盘插上后（选**可写的数据分区**，Ventoy 不要选 VTOYEFI/EFI 分区）运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\run-usb-test.ps1 -Drive F
+```
+
+脚本不弹出盘、不写 EFI 分区，只在目标分区根目录创建一个临时文件并自动删除；它会依次检查：
+
+1. `--volumes` 能看到盘符且标记为 USB 总线/可移动盘；
+2. 独占写锁（S1）时文件级 `--scan` 命中当前 PowerShell PID；
+3. 同一把写锁下卷级 `--usb-scan F:` 命中该 PID 且对象名包含测试文件；
+4. 释放后重扫不再报该 PID；
+5. 只读共享占用（S2）时文件级仍命中（验证 exFAT/FAT 的旧版 FileId 回退）。
+
+如 U 盘根目录不可写，可加 `-TestDirectory F:\某个可写文件夹`。脚本已用 D:（NTFS）做逻辑自测：除“USB/可移动”一项按预期 FAIL 外，其余 5 项全部 PASS。
+
+GUI 手工验证：先开一个 PowerShell 持有写锁：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\s01-write-lock.ps1 -Path F:\whodunit-hold.txt -HoldSeconds 120
+```
+
+再运行 `dist\whodunit.exe` → “U 盘 / 移动盘为何拔不出”卡片点“刷新卷列表” → 点 U 盘行“查占用者”；结果应出现在上方“谁占着这个文件 / 文件夹”卡片。关闭持有进程后再查一次，占用应消失。
+
+“运行中的程序 / 已加载模块”类占用由 Restart Manager 命中（`source=rm`）；目录工作目录锁仍由句柄深扫命中（`source=handle`）。
+
 ## 仍需完成
 
 - USB 设备识别在本次 `REMOVABLE + BusTypeUsb` 已验证；**USB 固定盘（DRIVE_FIXED + BusTypeUsb）**只实现识别路径，暂无设备验证。
