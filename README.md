@@ -5,7 +5,7 @@
 > Windows 上的"元凶定位器"：文件删不掉、U 盘拔不出、端口起不来、电脑不睡 / 半夜自己醒、独显莫名工作、不知道谁在出声——
 > **打开它，不用输入任何东西，3 秒给出"谁干的 + 为什么 + 怎么处理"**，用完即关。
 
-- **状态**：🔬 **Phase 0 原型进行中**：M1 文件/目录扫描、M3 端口、M4 电源、M5 音频及 M6 GPU 已有可运行原型；M2 已在 Ventoy U 盘的 exFAT 分区上验证卷级占用者检测，安全弹出尚未实现。Win10 19044 / Win11 26300 双基线报告见 `docs/spikes/`。
+- **状态**：🔬 **Phase 0 原型进行中**：M1 文件/目录扫描、M3 端口、M4 电源、M5 音频及 M6 GPU 已有可运行原型；M2 已在 Ventoy U 盘的 exFAT 分区上验证卷级占用者检测、结果分组与安全弹出（GUI 成功、写锁时拒绝）。Win10 19044 / Win11 26300 双基线报告见 `docs/spikes/`。
 - **归属**：Fynx 桌面产品矩阵 — 永久免费的口碑与信任工具。
 - **许可证**：[MIT](LICENSE)（已开源，2026-12-26）。
 - **产品红线**：零常驻 · 零联网 · 零驱动 · 零注入 · 开源 MIT · 不做电脑管家。
@@ -25,7 +25,7 @@
 | [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（首帧初检约 10 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
 | [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | **Win10 19044 基线（通过）**：v1 报告空白 → 查出动态 CRT 硬依赖（已改 `+crt-static`）；v2 全项通过，并对比 Win10/Win11 差异（`File` 索引 37 vs 42） |
 | [`docs/spikes/gpu.md`](docs/spikes/gpu.md) | **Spike C / M6 报告**：PDH GPU Engine + DXGI LUID→型号；实测游戏与浏览器的 GPU 归因 |
-| [`docs/spikes/usb.md`](docs/spikes/usb.md) | **Ventoy U 盘实测**：F: exFAT / G: FAT 识别、exFAT 文件 ID 后备查询、写锁命中与释放后消失；安全弹出未实现 |
+| [`docs/spikes/usb.md`](docs/spikes/usb.md) | **Ventoy U 盘实测**：F: exFAT / G: FAT 识别、exFAT 文件 ID 后备查询、写锁命中与释放后消失、卷级分组、移除策略与安全弹出（成功/写锁拒绝） |
 | [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | 32 条功能候选池（打分排序）+ 跨模块能力 + 命名结果 + 增长设计 |
 | [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | v1.0 原始方向草案（归档，不再维护） |
 
@@ -50,9 +50,9 @@
    - **M3 端口**（TCP/UDP × IPv4/IPv6，`--ports`/`--listening`）；
    - **M4 电源**（`--power`：LastWakeTime 换算、wake_armed；45/50 如实标“需管理员”）；非空唤醒历史已拿到；
    - **C5 权限礼仪**：一键提权重扫 / 刷新电源（ShellExecuteW runas + worker 自启 SeDebugPrivilege，打不开 6100→2400）；
-   - **M2 U 盘**：识别多分区 Ventoy USB（F: exFAT / G: FAT），文件级和卷级占用检测已在提权/非提权下实测通过；卷级结果按文件句柄/目录句柄/Restart Manager 分组，explorer.exe 有专项“不要结束进程”文案；安全弹出（`CM_Request_Device_Eject`）与移除策略已实现，固定盘 D: 拒绝路径已验证，F: 真弹出待复测（`--eject-info` / `--eject` / GUI 二次确认），详见 `docs/spikes/usb.md`；
+   - **M2 U 盘**：识别多分区 Ventoy USB（F: exFAT / G: FAT），文件级和卷级占用检测已在提权/非提权下实测通过；卷级结果按文件句柄/目录句柄/Restart Manager 分组，explorer.exe 有专项“不要结束进程”文案；安全弹出（`CM_Request_Device_Eject`）与移除策略已实现并在 F: 上实测：**GUI 二次确认后成功弹出，S1 写锁时拒绝弹出**；固定盘 D: 拒绝路径也验证；详见 `docs/spikes/usb.md`；
    - **M6 GPU / capture 麦克风**：已接入（GPU 含引擎利用率、Running Time 窗口活跃毫秒、进程专用显存占用，可抓到只占显存无引擎活动的进程）；音频输出切换及浏览器开麦由用户实测通过。下一步继续补 M2 弹出链路与产品验收。
-3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；剩余：**5 个真实用户样本**、Defender 全盘扫描门禁、未覆盖的占用形态（纯 Section、delete-pending、网络共享）及安全弹出验收。
+3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；剩余：**5 个真实用户样本**、Defender 全盘扫描门禁、未覆盖的占用形态（纯 Section、delete-pending、网络共享）。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
 > 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。

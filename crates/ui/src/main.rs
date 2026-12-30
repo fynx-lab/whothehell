@@ -1093,7 +1093,7 @@ impl App for Whodunit {
             self.eject_confirm = None;
             match usb::eject_volume(&d) {
                 Ok(info) => {
-                    self.last_action = Some(format!("已请求安全弹出 {}（设备 {}）", d, info.disk.instance_id));
+                    self.last_action = Some(format!("已请求安全弹出 {}（设备 {}）", d, info.target_node().instance_id));
                     self.volumes.clear();
                     self.volume_loaded = false;
                 }
@@ -1540,7 +1540,7 @@ fn main() -> Result<(), cpui::Error> {
             if let Some(d) = args.get(1) {
                 match usb::eject_volume(d) {
                     Ok(info) => {
-                        println!("已请求安全弹出 {}（目标节点 {}）", info.drive, info.disk.instance_id);
+                        println!("已请求安全弹出 {}（目标节点 {}）", info.drive, info.target_node().instance_id);
                     }
                     Err(e) => {
                         eprintln!("安全弹出失败：{e}");

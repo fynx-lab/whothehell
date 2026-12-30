@@ -113,6 +113,18 @@ impl EjectionInfo {
             .removal_policy
             .or_else(|| self.ancestors.iter().find_map(|n| n.removal_policy))
     }
+
+    /// 实际传给 CM_Request_Device_EjectW 的节点（通常是 USB 父设备）。
+    pub fn target_node(&self) -> &DevNodeInfo {
+        if self.disk.devnode == self.target_devnode {
+            &self.disk
+        } else {
+            self.ancestors
+                .iter()
+                .find(|n| n.devnode == self.target_devnode)
+                .unwrap_or(&self.disk)
+        }
+    }
 }
 
 pub fn policy_label(value: u32) -> &'static str {
@@ -131,7 +143,7 @@ fn veto_label(veto: PNP_VETO_TYPE) -> &'static str {
         3 => "Windows 应用",
         4 => "Windows 服务",
         5 => "仍有程序打开着设备上的文件/句柄",
-        6 => "设备",
+        6 => "设备拒绝（常见：卷上仍有文件被打开或写入中）",
         7 => "驱动程序",
         8 => "非法设备请求",
         9 => "电源不足",
@@ -425,7 +437,8 @@ pub fn eject_volume(drive: &str) -> Result<EjectionInfo, String> {
     };
     Err(format!(
         "安全弹出 {} 失败：{reason}；目标节点 {}",
-        vol.drive, info.disk.instance_id
+        vol.drive,
+        info.target_node().instance_id
     ))
 }
 
@@ -508,4 +521,38 @@ pub fn volumes() -> Vec<Volume> {
 pub fn volume_by_drive(drive: &str) -> Option<Volume> {
     let d = drive.trim_end_matches('\\').trim_end_matches(':');
     volumes().into_iter().find(|v| v.drive.eq_ignore_ascii_case(&format!("{d}:")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ejection_info_uses_usb_parent_and_reports_policy() {
+        let disk = DevNodeInfo {
+            devnode: 3,
+            instance_id: "USBSTOR\\DISK".into(),
+            capabilities: Some(16),
+            removable: false,
+            removal_policy: Some(3),
+        };
+        let parent = DevNodeInfo {
+            devnode: 4,
+            instance_id: "USB\\VID_0930&PID_6544".into(),
+            capabilities: Some(148),
+            removable: true,
+            removal_policy: Some(3),
+        };
+        let info = EjectionInfo {
+            drive: "F:".into(),
+            device_number: 2,
+            disk,
+            ancestors: vec![parent],
+            target_devnode: 4,
+        };
+        assert_eq!(info.target_node().devnode, 4);
+        assert!(info.target_node().instance_id.starts_with("USB\\VID_"));
+        assert_eq!(info.removal_policy(), Some(3));
+        assert_eq!(policy_label(3), "快速删除（默认可直接拔出）");
+    }
 }

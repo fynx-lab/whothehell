@@ -73,16 +73,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\s01-write-l
 - UI 在卷级结果出现 `explorer.exe` 时显示：目录/卷根句柄不一定会阻止弹出，若系统拒绝再关闭对应资源管理器窗口/预览，**不要直接结束 explorer 进程**；其它目录句柄提示弹出被拒绝时关闭对应程序或切换目录。
 - 本机 D: 卷验证：`explorer.exe`（access `0x100081`）正确标为 `dir`；`powershell.exe` S1 句柄标为 `file`；`wslhost.exe` 的目录句柄 access `0x100020` 无读属性权限，无法判定时如实标 `-`（归入文件组但不冒充目录）。新增单测 `volume_results_are_grouped_by_file_dir_and_rm`。
 
-## 安全弹出实现（2026-12-30，待 F: 真召唤验证）
+## 安全弹出实现与 F: 实机验证（2026-12-30）
 
 - 链路：打开 `\\.\F:` → `IOCTL_STORAGE_GET_DEVICE_NUMBER` 得物理磁盘号 → `SetupDiGetClassDevsW(GUID_DEVINTERFACE_DISK)` + `SetupDiGetDeviceInterfaceDetailW` 逐盘匹配 `STORAGE_DEVICE_NUMBER.DeviceNumber` → 拿磁盘 devnode；`CM_Get_Parent` 取父设备（USB 设备，与微软/Calibre 示例一致，可一次弹出整块磁盘含多分区）；最后 `CM_Request_Device_EjectW`。
-- 移除策略：通过 `CM_Get_DevNode_PropertyW(DEVPKEY_Device_RemovalPolicy)` 读取并在 UI/`--volumes` 展示；本机 D: 固定盘读到 `1`（不允许意外移除）。真实 U 盘 F: 的策略待插入后确认（预期 3=快速删除 或 2=更好的性能，均能安全弹出）。
+- 移除策略：通过 `CM_Get_DevNode_PropertyW(DEVPKEY_Device_RemovalPolicy)` 读取并在 UI/`--volumes` 展示；本机 D: 固定盘读到 `1`（不允许意外移除）；真机 Ventoy F: 读到 `3`（快速删除，默认可直接拔出）。
 - CLI：`--eject-info <盘符>` 只查询并打印磁盘/父设备链、removable/capabilities、策略和目标 devnode（不弹出）；`--eject <盘符>` 显式执行安全弹出。**固定内部磁盘直接拒绝**（已在本机 D: 验证拒绝逻辑）。
 - GUI：USB 卡片显示移除策略；每个可移动/USB 卷增加“安全弹出”按钮，点击后必须先点“确认弹出”（二次确认；提示会卸载整个 USB 设备/同盘所有分区），成功/失败（含 PNP veto 类型与占用者名）写入顶部动作提示。
 - `FSCTL_LOCK_VOLUME`/`FSCTL_DISMOUNT_VOLUME` 强卸仍未实现（V0.2 默认关）。
 
+### F: 实机结果
+
+- `--eject-info F`（只查询）：`device_number=2`；disk devnode 3 `USBSTOR\DISK&VEN_TOSHIBA&PROD_TRANSMEMORY&REV_1.00\F173408B…&0` removable=false caps=16 policy=3；parent devnode 4 `USB\VID_0930&PID_6544\F173408B…` removable=true caps=148 policy=3 → 目标选为 USB 父节点 4；移除策略 3（快速删除）。这验证了选父设备而不是磁盘节点的正确性。
+- **GUI 安全弹出成功**：插着 Ventoy、存在 `explorer.exe` / `arke.exe` 目录句柄时，刷新卷列表 → 安全弹出 → 确认弹出，F:（同盘多分区）真实弹出。
+- **S1 写锁时拒绝（预期）**：用 S1 样本占用后再 `--eject F`，返回 `系统拒绝弹出（设备）：STORAGE\Volume\_??_USBSTOR#Disk&Ven_TOSHIBA&…`（PNP_VetoDevice）。失败信息已修正为显示实际调用的 USB 父节点 ID，并在 PNP_VetoDevice 文案中说明“常见：卷上仍有文件被打开或写入中”。
+- 固定盘 `--eject D` 拒绝路径也已验证；`dist\whodunit.exe` 已更新。
+
 ## 仍需完成
 
 - USB 设备识别在本次 `REMOVABLE + BusTypeUsb` 已验证；**USB 固定盘（DRIVE_FIXED + BusTypeUsb）**只实现识别路径，暂无设备验证。
-- 安全弹出：实现已接入，**还没在 F: 真实点击/命令验证**；下一步：插上 Ventoy，先跑 `whodunit --eject-info F` 确认设备链与策略，再跑 `whodunit --eject F` 或 GUI 确认弹出；分别在“有 explorer/arke 目录句柄”与“有 S1 文件写锁（预期被拒绝并给出 veto）”两种情况下记录。
-- 快速删除策略数值与 Windows 磁盘策略 UI 的对应关系待真机核对；跨用户/管理员对照仍需验证。
+- 安全弹出：**F: 成功路径（GUI）与写锁拒绝路径已实测通过**；可选补充：关闭 S1 后再用 CLI `--eject F` 复验成功路径（与 GUI 共用 `eject_volume`）；跨用户/管理员对照、不同 U 盘（移动固态）仍待验。
+- 移除策略数值与 Windows 磁盘策略 UI 的对应关系：D:=1（不允许意外移除）、F:=3（快速删除）已核对；策略 2（更好的性能）尚无实盘样本。

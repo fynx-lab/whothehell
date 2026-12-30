@@ -240,7 +240,7 @@ PowerShell 那个上下文把它启用了，我们直接 ShellExecuteW 的没有
 - 提权输出先写到随机 GUID 命名的同目录临时文件，写完整并刷新后再重命名为结果路径；父进程校验 `ELEVATED=1` 与结束记录后才采用结果。`ShellExecuteW` 参数按 Windows 的反斜杠/引号规则逐个引用，覆盖带空格、中文、空参数和尾部反斜杠。结果标记是完整性检查，不是强身份认证。
 - 深扫子进程退出后等待 stdout 读取线程读到 EOF 再收齐结果，替换原先固定等待 20 ms 的时序猜测；连续切换目标时取消旧扫描，进度和提权结果按任务编号校验，旧任务不再覆盖新目标。
 - 4 个针对性测试通过（Windows 实际参数解析、提权结果完整写入、旧扫描/旧提权结果隔离）；本机 `--scan` 连续 3 次完整收到统计行，取消命令返回“已取消”。
-- U 盘检测新增 `IOCTL_STORAGE_QUERY_PROPERTY` 的存储总线类型：有些 USB 硬盘被报告为 `DRIVE_FIXED`，现在只要 BusType=USB 仍列为候选；内置 C:/D:/E: 得到 BusType=17（NVMe），Z: 网络盘无总线信息。2026-12-29 **Ventoy U 盘 F:/G: 均实测 BusType=7**，其文件占用验证见 [报告](usb.md)；安全弹出尚未实现。
+- U 盘检测新增 `IOCTL_STORAGE_QUERY_PROPERTY` 的存储总线类型：有些 USB 硬盘被报告为 `DRIVE_FIXED`，现在只要 BusType=USB 仍列为候选；内置 C:/D:/E: 得到 BusType=17（NVMe），Z: 网络盘无总线信息。2026-12-29 **Ventoy U 盘 F:/G: 均实测 BusType=7**，其文件占用验证见 [报告](usb.md)；**2026-12-30 已接安全弹出与移除策略，GUI 二次确认后在 F: 成功弹出，S1 写锁时拒绝**。
 
 ## 11. M2「U 盘 / 移动盘为何拔不出」（第一步：盘符→卷→谁占着这个卷）2026-12-27
 
@@ -281,8 +281,8 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 
 ### 还没做（M2 剩余）
 
-- **安全弹出**：`CM_Request_Device_Eject`（SetupAPI/CfgMgr32 拿 devnode）未接；`FSCTL_LOCK/DISMOUNT_VOLUME` 强卸（V0.2，默认关）也未接。
-- **快速删除策略判定**（Win10 1809+ 可移动盘默认快速删除 → 此时本不需安全弹出，应在结果里说明）未接。
+- ~~**安全弹出**~~ ✅ 2026-12-30 已接 `CM_Request_Device_EjectW`（磁盘 devnode → `CM_Get_Parent` USB 父设备）并在 F: 实测：GUI 二次确认成功弹出；S1 写锁时拒绝弹出。详细见 `usb.md`；`FSCTL_LOCK/DISMOUNT_VOLUME` 强卸仍未接（V0.2，默认关）。
+- ~~**快速删除策略判定**~~ ✅ 2026-12-30 已接 `DEVPKEY_Device_RemovalPolicy`：D: 内部盘=1，F: U 盘=3（快速删除，可默认直接拔出）；UI/`--volumes` 均展示。
 - **explorer.exe 的处置建议**（关闭窗口/预览，**不能建议杀 explorer**）**2026-12-30 已上 UI**（卷级结果出现 explorer.exe 时的专项文案）；
 - **卷级结果分组** **2026-12-30 已做**：`Holder.is_dir` 区分文件/目录句柄，UI 分“文件句柄 / 目录句柄 / Restart Manager”三组，CLI 新增 `Kind` 列；无法查属性的句柄（如 `wslhost.exe` 的 `0x100020`）如实标 `-`。实盘与 D: 卷验证见 `usb.md`。
 - F: exFAT 的文件级与卷级扫描已验；G: FAT 只读枚举已验，未在 EFI 分区写入测试文件；USB 固定盘仍待设备验证。
