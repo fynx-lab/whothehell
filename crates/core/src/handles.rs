@@ -806,12 +806,107 @@ pub fn diagnose_pid_file(pid: u32, path: &str) -> String {
     out
 }
 
-/// 句柄表深扫的公共内核： 决定一个候选句柄是否算命中（FileId 精确匹配 / 卷序列号匹配）。
+/// 并行探测的工作线程数（按 PID 分组，保持同一 PID 的熔断语义不变）。
+const SCAN_WORKERS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct FileCandidate {
+    handle: usize,
+    access: u32,
+}
+
+#[derive(Default)]
+struct ScanLocal {
+    holders: Vec<Holder>,
+    candidates: usize,
+    dup_failed: usize,
+    open_failed: usize,
+    timeouts: usize,
+    circuit_pids: usize,
+    circuit_skipped: usize,
+    timeout_samples: Vec<(u32, String, usize, u32)>,
+    open_failed_pids: Vec<(u32, String)>,
+}
+
+/// 一个工作线程处理一组 PID 的全部 File 候选句柄。
+fn scan_bucket(
+    bucket: Vec<(u32, Vec<FileCandidate>)>,
+    names: &HashMap<u32, String>,
+    matched: &(dyn Fn(Option<FileIdentity>) -> bool + Sync),
+    done: &std::sync::atomic::AtomicUsize,
+) -> ScanLocal {
+    let mut out = ScanLocal::default();
+    let mut procs = ProcHandles::new();
+    let mut q = Probe::new();
+    let mut name_cache_q = Probe::new();
+    let mut pid_timeouts: HashMap<u32, u32> = HashMap::new();
+    let mut skip_pids: HashSet<u32> = HashSet::new();
+    let mut open_failed_seen: HashSet<u32> = HashSet::new();
+
+    for (pid, items) in bucket {
+        for e in items {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if skip_pids.contains(&pid) {
+                out.circuit_skipped += 1;
+                continue;
+            }
+            out.candidates += 1;
+            let dup = match procs.dup(pid, e.handle) {
+                Some(h) => h,
+                None => {
+                    if procs.open(pid).is_none() {
+                        out.open_failed += 1;
+                        if open_failed_seen.insert(pid) {
+                            out.open_failed_pids.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into())));
+                        }
+                    } else {
+                        out.dup_failed += 1;
+                    }
+                    continue;
+                }
+            };
+            let r = q.probe(dup, WANT_FILEID, PER_PROBE_TIMEOUT);
+            let id = match &r {
+                Some(x) => x.id,
+                None => {
+                    out.timeouts += 1;
+                    out.timeout_samples.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into()), e.handle, e.access));
+                    let c = pid_timeouts.entry(pid).or_insert(0);
+                    *c += 1;
+                    if *c >= MAX_PID_TIMEOUTS {
+                        skip_pids.insert(pid);
+                    }
+                    unsafe { CloseHandle(dup) };
+                    continue;
+                }
+            };
+            if matched(id) {
+                let obj = match name_cache_q.probe(dup, WANT_NAME, PER_PROBE_TIMEOUT) {
+                    Some(x) => x.name.unwrap_or_else(|| "<无名>".into()),
+                    None => "<取名超时>".into(),
+                };
+                out.holders.push(Holder {
+                    pid,
+                    process: names.get(&pid).cloned().unwrap_or_else(|| "?".into()),
+                    handle: e.handle,
+                    access: e.access,
+                    object_name: obj,
+                    source: HolderSource::Handle,
+                });
+            }
+            unsafe { CloseHandle(dup) };
+        }
+    }
+    out.circuit_pids = skip_pids.len();
+    out
+}
+
+/// 句柄表深扫的公共内核：matched 决定一个候选句柄是否算命中（FileId 精确匹配 / 卷序列号匹配）。
 fn scan_into(
     rep: &mut FindReport,
     start: &Instant,
     progress: &mut dyn FnMut(usize, usize),
-    matched: impl Fn(Option<FileIdentity>) -> bool,
+    matched: impl Fn(Option<FileIdentity>) -> bool + Sync,
 ) {
     let Some(file_idx) = file_type_index() else {
         rep.error = Some("拿不到 File 类型索引（ObjectTypesInformation 解析失败）".into());
@@ -821,20 +916,9 @@ fn scan_into(
     let entries = enumerate_handles();
     let names = crate::process::names();
 
-    let mut procs = ProcHandles::new();
-    let mut q = Probe::new();
-    let mut pid_timeouts: HashMap<u32, u32> = HashMap::new();
-    let mut skip_pids: HashSet<u32> = HashSet::new();
-    let mut name_cache_q = Probe::new();
-
-    let total = entries.len();
-    let mut seen = 0usize;
-    let mut open_failed_seen: HashSet<u32> = HashSet::new();
+    // 按 PID 分组：同一 PID 的超时熔断只在同一工作线程内发生，避免跨线程重复探测阻塞句柄。
+    let mut groups: HashMap<u32, Vec<FileCandidate>> = HashMap::new();
     for e in &entries {
-        seen += 1;
-        if seen % 1000 == 0 {
-            progress(seen, total);
-        }
         if e.ObjectTypeIndex != file_idx {
             continue;
         }
@@ -842,60 +926,103 @@ fn scan_into(
         if pid == 0 {
             continue;
         }
-        if skip_pids.contains(&pid) {
-            rep.circuit_skipped += 1;
-            continue;
-        }
-        rep.candidates += 1;
-        let dup = match procs.dup(pid, e.HandleValue) {
-            Some(h) => h,
-            None => {
-                if procs.open(pid).is_none() {
-                    rep.open_failed += 1;
-                    if open_failed_seen.insert(pid) && rep.open_failed_pids.len() < 12 {
-                        rep.open_failed_pids.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into())));
-                    }
-                } else {
-                    rep.dup_failed += 1;
-                }
-                continue;
-            }
-        };
-        let r = q.probe(dup, WANT_FILEID, PER_PROBE_TIMEOUT);
-        let id = match &r {
-            Some(x) => x.id,
-            None => {
-                rep.timeouts += 1;
-                rep.timeout_samples.push((pid, names.get(&pid).cloned().unwrap_or_else(|| "?".into()), e.HandleValue, e.GrantedAccess));
-                let c = pid_timeouts.entry(pid).or_insert(0);
-                *c += 1;
-                if *c >= MAX_PID_TIMEOUTS {
-                    skip_pids.insert(pid);
-                }
-                unsafe { CloseHandle(dup) };
-                continue;
-            }
-        };
-        if matched(id) {
-            let obj = match name_cache_q.probe(dup, WANT_NAME, PER_PROBE_TIMEOUT) {
-                Some(x) => x.name.unwrap_or_else(|| "<无名>".into()),
-                None => "<取名超时>".into(),
-            };
-            rep.holders.push(Holder {
-                pid,
-                process: names.get(&pid).cloned().unwrap_or_else(|| "?".into()),
-                handle: e.HandleValue,
-                access: e.GrantedAccess,
-                object_name: obj,
-                source: HolderSource::Handle,
-            });
-        }
-        unsafe { CloseHandle(dup) };
+        groups.entry(pid).or_default().push(FileCandidate { handle: e.HandleValue, access: e.GrantedAccess });
     }
-    rep.circuit_pids = skip_pids.len();
+    let mut groups_vec: Vec<(u32, Vec<FileCandidate>)> = groups.into_iter().collect();
+    groups_vec.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    let total: usize = groups_vec.iter().map(|(_, v)| v.len()).sum();
+
+    // 按候选句柄数贪心分桶（大 PID 优先），让阻塞探测耗时尽量均衡。
+    let mut buckets: Vec<Vec<(u32, Vec<FileCandidate>)>> = (0..SCAN_WORKERS).map(|_| Vec::new()).collect();
+    let mut loads = [0usize; SCAN_WORKERS];
+    for g in groups_vec {
+        let idx = (0..SCAN_WORKERS).min_by_key(|&i| loads[i]).unwrap_or(0);
+        loads[idx] += g.1.len();
+        buckets[idx].push(g);
+    }
+
+    if total == 0 {
+        progress(0, 0);
+        rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return;
+    }
+
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel::<ScanLocal>();
+    let (locals, worker_panicked): (Vec<ScanLocal>, bool) = std::thread::scope(|scope| {
+        let mut joins = Vec::new();
+        for bucket in buckets {
+            let tx = tx.clone();
+            let names_ref = &names;
+            let matched_ref = &matched;
+            let done_ref = &done;
+            joins.push(scope.spawn(move || {
+                let local = scan_bucket(bucket, names_ref, matched_ref, done_ref);
+                let _ = tx.send(local);
+            }));
+        }
+        drop(tx);
+        let expected = joins.len();
+        let mut locals = Vec::with_capacity(expected);
+        let mut disconnected = false;
+        while locals.len() < expected {
+            std::thread::sleep(Duration::from_millis(30));
+            progress(done.load(std::sync::atomic::Ordering::Relaxed).min(total), total);
+            loop {
+                match rx.try_recv() {
+                    Ok(l) => locals.push(l),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected {
+                break;
+            }
+        }
+        let mut panicked = false;
+        for j in joins {
+            if j.join().is_err() {
+                panicked = true;
+            }
+        }
+        while let Ok(l) = rx.try_recv() {
+            locals.push(l);
+        }
+        (locals, panicked)
+    });
+    progress(total, total);
+    if worker_panicked && rep.error.is_none() {
+        rep.error = Some("扫描工作线程异常，结果可能不全".into());
+    }
+
+    for l in locals {
+        rep.holders.extend(l.holders);
+        rep.candidates += l.candidates;
+        rep.dup_failed += l.dup_failed;
+        rep.open_failed += l.open_failed;
+        rep.timeouts += l.timeouts;
+        rep.circuit_pids += l.circuit_pids;
+        rep.circuit_skipped += l.circuit_skipped;
+        rep.timeout_samples.extend(l.timeout_samples);
+        rep.open_failed_pids.extend(l.open_failed_pids);
+    }
+    rep.holders.sort_by(|a, b| {
+        a.pid
+            .cmp(&b.pid)
+            .then_with(|| a.handle.cmp(&b.handle))
+            .then_with(|| a.access.cmp(&b.access))
+    });
+    rep.timeout_samples.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
     rep.timeout_samples.truncate(10);
+    rep.open_failed_pids.sort_by_key(|x| x.0);
+    rep.open_failed_pids.dedup_by_key(|x| x.0);
+    rep.open_failed_pids.truncate(12);
     rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 }
+
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()

@@ -361,3 +361,12 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - 实测：ComfyUI 的 `python.exe` 占着约 11.6 GB 独显专用显存但无引擎活动，旧版完全看不到，新版列出；dwm 33.5% 窗口内活跃 559 ms、kyna_player 16.9% → 326 ms，与利用率量级一致；多次采样未再出现“1 秒活跃 145 秒”的异常值（已过滤计数器溢出/超墙钟跳变）。
 - 单测：`parses_engine_and_memory_instance_names`；详细边界见 `docs/spikes/gpu.md`。
 
+---
+
+## 19. M1 深扫并行化：4 路 PID 分桶，2.2–2.5 s 回到 3 s 硬门槛（2026-12-30）
+
+- `handles::scan_into()` 不再在主线程串行等待所有阻塞 probe：按 PID 分组后贪心分配到 4 个工作线程（同 PID 全部句柄在同一线程，保留 3 次超时熔断语义，不重复探测同 PID 的阻塞句柄）。
+- 主线程每 30 ms 通过 `progress(done, total)` 刷新子进程进度（现在 total 为 File 候选句柄数）；线程间用 channel 回传局部结果，主线程合并排序；工作线程 panic 通过 `join()` 捕获并报“结果可能不全”，不会无限等待。
+- 本机实测：`--scan README.md` **2150 / 2209 / 2498 ms**（旧串行 6.6–7.1 s）；`--usb-scan D:` **2135 ms**；S1 写锁 **2262 ms** 仍以 `both` 命中；运行中的副本 **2496 ms** 仍由 Restart Manager 命中。
+- 统计与语义保持：候选约 30 000、打不开约 6 400、超时约 100、熔断 3 个 PID / 跳过约 398 句柄；CI 真句柄回归、卷级扫描和单测全部通过。详见 `handle-scan.md` §3.7。
+

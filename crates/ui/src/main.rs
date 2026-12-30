@@ -587,7 +587,7 @@ impl App for Whodunit {
             // 卡片 2：谁占着这个文件 / 文件夹（M1）
             ui.card().children(|ui| {
                 ui.heading("谁占着这个文件 / 文件夹");
-                ui.text("把文件或文件夹拖进窗口，或在这里粘路径 → 点「分析」。深扫 0.4–5 秒，等它跑完。")
+                ui.text("把文件或文件夹拖进窗口，或在这里粘路径 → 点「分析」。深扫约 2–3 秒（系统忙时更久），等它跑完。")
                     .text_sm()
                     .muted();
                 ui.container(Style::row().gap(8).items_center().w_fill()).children(|ui| {
