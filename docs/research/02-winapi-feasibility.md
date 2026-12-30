@@ -38,7 +38,7 @@
   - wholock：**子进程隔离深扫**，预算（默认 25 s）后截断并向后端明示"结果不全"。
 - 本项目选择：**子进程隔离 + 预算 + 可取消**（理由：最不易把主进程拖死；天然支持进度条与"取消"；崩溃不传染）。
 
-**!! 别用字符串比路径**：必须用 `GetFileInformationByHandleEx(FileIdInfo)`（卷序列号 + 文件 ID）做身份，配合 `GetFinalPathNameByHandle` 归一化。已核实：8.3 短名、硬链接、符号链接、卷 GUID 路径都会让朴素字符串比对漏检（wholock 的已知限制清单里就写了"8.3 短路径可能匹配不到"）。
+**文件身份必须按文件系统能力选择**：优先 `GetFileInformationByHandleEx(FileIdInfo)`（卷序列号 + 128 位文件 ID）；2026-12-29 在 Ventoy exFAT 卷上实测此调用返回 **ERROR_INVALID_PARAMETER(87)**，故对 87/50/1 回退 `GetFileInformationByHandle`（卷序列号 + 64 位文件索引），并把两种 ID 表示成不同类型，不跨格式比较。旧版索引为 0 时不声称能精确匹配。两次调用都应在有超时的执行体中运行。朴素路径字符串比对会在 8.3 短名、硬链接、符号链接和卷 GUID 路径上漏检；详见 `../spikes/usb.md`。
 
 **权限**：`A` 部分。非管理员只能打开同用户进程；服务/系统进程需提权（PowerToys 文档同样写明"其他用户的进程无法访问，结果可能不全"）。
 
@@ -50,6 +50,7 @@
 | Visual Studio 锁 `build/` 目录 | 命中目录 | B |
 | WSL / Docker 持有文件 | 命中 | B（可能需要提权） |
 | 全表扫描期间存在同步管道句柄 | **不得挂起**，按预算截断并提示 | B |
+| Ventoy U 盘 F: exFAT，独占写锁→自然释放；只读共享文件→精确匹配 | ✅ 2026-12-29：扩展 FileId 返回 87 后回退旧版文件索引；卷扫描命中写锁，释放后消失，文件级只读句柄也命中 | B |
 | 5 个真实用户样本（找 5 个人各复现一次自己的"删不掉"） | 命中率 ≥ 90% | A+B |
 
 ---
@@ -58,7 +59,7 @@
 
 **思路**：盘符 → 卷设备路径 → 过滤"句柄路径落在该卷上"的所有进程 → 展示 → 处置 → 触发弹出。
 
-- 路径归一化：`QueryDosDevice`（`E:` → `\Device\HarddiskVolumeN`）+ 卷 GUID 路径 `\\?\Volume{GUID}\`；用 `GetDriveType == DRIVE_REMOVABLE` 判定可移动。
+- 路径与设备归因：`QueryDosDevice`（`E:` → `\Device\HarddiskVolumeN`）+ 卷 GUID 路径 `\\?\Volume{GUID}\`；`GetDriveType == DRIVE_REMOVABLE` 是线索，USB 硬盘也可能报告 `DRIVE_FIXED`。现已补 `IOCTL_STORAGE_QUERY_PROPERTY` 查询 `STORAGE_DEVICE_DESCRIPTOR.BusType=7`（USB），Ventoy F:/G: 双分区实测识别成功。查询失败时保持“未知”，不能推断不是 USB。
 - 弹出/卸载：`CM_Request_Device_Eject`（SetupAPI/CfgMgr32，走"安全删除硬件"；可能弹系统对话框）或 Shell 的 `IContextMenu` 调"弹出"动词。※ 精确调用路径待验证。
 - 高级动作（V0.2）：`FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME` 可**强行卸载卷**——本质等同"拔盘"，必须重警告 + 默认关闭。
 - 已知高频元凶（`!` 不要建议"结束 explorer"）：

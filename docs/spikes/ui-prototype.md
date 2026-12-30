@@ -240,9 +240,11 @@ PowerShell 那个上下文把它启用了，我们直接 ShellExecuteW 的没有
 - 提权输出先写到随机 GUID 命名的同目录临时文件，写完整并刷新后再重命名为结果路径；父进程校验 `ELEVATED=1` 与结束记录后才采用结果。`ShellExecuteW` 参数按 Windows 的反斜杠/引号规则逐个引用，覆盖带空格、中文、空参数和尾部反斜杠。结果标记是完整性检查，不是强身份认证。
 - 深扫子进程退出后等待 stdout 读取线程读到 EOF 再收齐结果，替换原先固定等待 20 ms 的时序猜测；连续切换目标时取消旧扫描，进度和提权结果按任务编号校验，旧任务不再覆盖新目标。
 - 4 个针对性测试通过（Windows 实际参数解析、提权结果完整写入、旧扫描/旧提权结果隔离）；本机 `--scan` 连续 3 次完整收到统计行，取消命令返回“已取消”。
-- U 盘检测新增 `IOCTL_STORAGE_QUERY_PROPERTY` 的存储总线类型：有些 USB 硬盘被报告为 `DRIVE_FIXED`，现在只要 BusType=USB 仍列为候选；在本机 C:/D:/E: 验证得到 BusType=17（NVMe），Z: 网络盘无总线信息。**真实 USB 设备与弹出流程仍未测试。**
+- U 盘检测新增 `IOCTL_STORAGE_QUERY_PROPERTY` 的存储总线类型：有些 USB 硬盘被报告为 `DRIVE_FIXED`，现在只要 BusType=USB 仍列为候选；内置 C:/D:/E: 得到 BusType=17（NVMe），Z: 网络盘无总线信息。2026-12-29 **Ventoy U 盘 F:/G: 均实测 BusType=7**，其文件占用验证见 [报告](usb.md)；安全弹出尚未实现。
 
 ## 11. M2「U 盘 / 移动盘为何拔不出」（第一步：盘符→卷→谁占着这个卷）2026-12-27
+
+**2026-12-29 实盘复测补充**：Ventoy U 盘 F:（exFAT）与 G:（FAT）均识别为 USB 总线。F: 的扩展 FileId API 返回 Windows 错误 87，已通过 `GetFileInformationByHandle` 后备查询修复；写锁命中与释放后消失已验证。详见 [Ventoy 实盘报告](usb.md)。本节下方为最初未插盘时的历史样本。
 
 ![U 盘卡片](img/ui-usb.png)
 
@@ -275,7 +277,7 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
          herdr-app.exe 0x77c …\Side\OpenMontage\.git   pwsh.exe …   arke.exe …（多条）
 ```
 
-→ 机制通了（卷枚举 + 卷级句柄匹配 + 映射到具体路径）。**真 U 盘上的验证仍未做（需要插 U 盘）。**
+→ 这份最初的验证只覆盖了内置 NTFS 卷。**Ventoy U 盘 F: exFAT 现已实测并修复扩展 FileId 不支持的问题**，见 [实盘报告](usb.md)。
 
 ### 还没做（M2 剩余）
 
@@ -283,8 +285,7 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - **快速删除策略判定**（Win10 1809+ 可移动盘默认快速删除 → 此时本不需安全弹出，应在结果里说明）未接。
 - **explorer.exe 的处置建议**（关窗口/关预览/重启 explorer，**不能建议杀 explorer**）只写在文档里，UI 还没做针对性文案。
 - 卷级扫描目前不区分“目录句柄/工作目录/文件写锁”，全部平铺；按典型元凶分组待做。
-- 真 U 盘 / USB 硬盘仍需复测。内置 C:/D:/E: 均实测读取到 `BusType 17`（NVMe），网络盘不可查询总线类型；
-  USB 硬盘被识别为 FIXED 时可通过 `BusTypeUsb=7` 发现。
+- F: exFAT 的文件级与卷级扫描已验；G: FAT 只读枚举已验，未在 EFI 分区写入测试文件；USB 固定盘仍待设备验证。
 
 ---
 

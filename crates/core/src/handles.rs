@@ -84,6 +84,29 @@ struct FileIdInfoData {
     FileId: [u8; 16],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileIdentity {
+    Extended(FileIdInfoData),
+    /// GetFileInformationByHandle supports volumes whose FileIdInfo query returns ERROR_INVALID_PARAMETER.
+    Legacy { serial: u32, index: u64 },
+}
+
+impl FileIdentity {
+    fn serial(self) -> u32 {
+        match self {
+            Self::Extended(info) => info.VolumeSerialNumber as u32,
+            Self::Legacy { serial, .. } => serial,
+        }
+    }
+
+    fn describe(self) -> String {
+        match self {
+            Self::Extended(info) => format!("vol={:#x} id={}", info.VolumeSerialNumber, hex(&info.FileId)),
+            Self::Legacy { serial, index } => format!("vol={serial:#x} legacy-index={index:#x}"),
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ObjectTypeInformation {
@@ -137,6 +160,7 @@ extern "system" {
         template: HANDLE,
     ) -> HANDLE;
     fn GetFileInformationByHandleEx(file: HANDLE, class: i32, info: *mut c_void, size: DWORD) -> BOOL;
+    fn GetFileInformationByHandle(file: HANDLE, info: *mut c_void) -> BOOL;
     fn LoadLibraryW(name: LPCWSTR) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
@@ -276,7 +300,7 @@ unsafe impl Send for SendHandle {}
 
 #[derive(Clone, Default)]
 struct ProbeResult {
-    id: Option<FileIdInfoData>,
+    id: Option<FileIdentity>,
     name: Option<String>,
 }
 const WANT_NAME: u8 = 1;
@@ -363,16 +387,31 @@ fn query_object_name(h: HANDLE) -> Option<String> {
     Some(String::from_utf16_lossy(s))
 }
 
-fn file_id_of_handle(h: HANDLE) -> Option<FileIdInfoData> {
+fn file_id_of_handle(h: HANDLE) -> Option<FileIdentity> {
     let mut info = FileIdInfoData::default();
     let ok = unsafe {
         GetFileInformationByHandleEx(h, FILE_ID_INFO_CLASS, &mut info as *mut _ as *mut c_void, std::mem::size_of::<FileIdInfoData>() as DWORD)
     };
-    if ok == 0 || (info.VolumeSerialNumber == 0 && info.FileId == [0u8; 16]) {
-        None
-    } else {
-        Some(info)
+    if ok != 0 {
+        return (info.VolumeSerialNumber != 0 || info.FileId != [0u8; 16])
+            .then_some(FileIdentity::Extended(info));
     }
+    let error = std::io::Error::last_os_error().raw_os_error();
+    // exFAT on the test Ventoy disk returns ERROR_INVALID_PARAMETER (87) for FileIdInfo.
+    // Only try the older API for unsupported-information errors; a pipe or denied handle
+    // has other errors and must not take an extra potentially blocking call.
+    if !matches!(error, Some(87 | 50 | 1)) {
+        return None;
+    }
+    // BY_HANDLE_FILE_INFORMATION is 13 DWORDs. Index 7 = dwVolumeSerialNumber,
+    // 11/12 = nFileIndexHigh/Low (Windows SDK fileapi.h).
+    let mut legacy = [0u32; 13];
+    if unsafe { GetFileInformationByHandle(h, legacy.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let serial = legacy[7];
+    let index = (u64::from(legacy[11]) << 32) | u64::from(legacy[12]);
+    (serial != 0).then_some(FileIdentity::Legacy { serial, index })
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -382,7 +421,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// 目标路径 → FileId（目录用 FILE_FLAG_BACKUP_SEMANTICS 打开）
-fn target_file_id(path: &str) -> Result<FileIdInfoData, String> {
+fn target_file_id(path: &str) -> Result<FileIdentity, String> {
     let w = wide(path);
     let h = unsafe {
         CreateFileW(w.as_ptr(), FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, std::ptr::null_mut(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut())
@@ -391,8 +430,9 @@ fn target_file_id(path: &str) -> Result<FileIdInfoData, String> {
         return Err(format!("打不开目标（GetLastError={}）——路径不存在或没有读属性权限", std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
     }
     let id = file_id_of_handle(h);
+    let error = std::io::Error::last_os_error();
     unsafe { CloseHandle(h) };
-    id.ok_or_else(|| "取 FileId 失败".to_string())
+    id.ok_or_else(|| format!("取 FileId 失败（GetLastError={error}）"))
 }
 
 // ---------------------------------------------------------------------------
@@ -459,7 +499,12 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
             return rep;
         }
     };
-    rep.file_id = format!("vol={:#x} id={}", tid.VolumeSerialNumber, hex(&tid.FileId));
+    rep.file_id = tid.describe();
+    if matches!(tid, FileIdentity::Legacy { index: 0, .. }) {
+        rep.error = Some("文件系统未提供可用于精确匹配的文件 ID；可按盘符执行卷级扫描".into());
+        rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return rep;
+    }
 
     scan_into(&mut rep, &start, progress, |id| id == Some(tid));
     rep
@@ -471,7 +516,7 @@ pub fn find_holders_on_volume(volume_serial: u32, progress: &mut dyn FnMut(usize
     let start = Instant::now();
     let mut rep = FindReport { target: format!("vol:{volume_serial}"), ..Default::default() };
     scan_into(&mut rep, &start, progress, |id| {
-        id.map(|i| i.VolumeSerialNumber as u32 == volume_serial).unwrap_or(false)
+        id.map(|i| i.serial() == volume_serial).unwrap_or(false)
     });
     rep
 }
@@ -481,7 +526,7 @@ fn scan_into(
     rep: &mut FindReport,
     start: &Instant,
     progress: &mut dyn FnMut(usize, usize),
-    matched: impl Fn(Option<FileIdInfoData>) -> bool,
+    matched: impl Fn(Option<FileIdentity>) -> bool,
 ) {
     let Some(file_idx) = file_type_index() else {
         rep.error = Some("拿不到 File 类型索引（ObjectTypesInformation 解析失败）".into());
