@@ -52,6 +52,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\s01-write-l
 
 “运行中的程序 / 已加载模块”类占用由 Restart Manager 命中（`source=rm`）；目录工作目录锁仍由句柄深扫命中（`source=handle`）。
 
+### 2026-12-30 实盘复测（Ventoy F: exFAT）
+
+- 环境：F: `REMOVABLE` exFAT Ventoy serial `0x4e210000`、BusType `7`（USB）；G: `REMOVABLE` FAT VTOYEFI（未写 G:）。测试在**提权 PowerShell** 下运行（输出“提权: 是”）。
+- 结果：**全部 6 项 PASS**。
+  - `--volumes` 识别 F:/G: 为 USB 总线；
+  - F: 文件级 `--scan` 返回 `vol=0x4e210000 legacy-index=0x1eab20`（exFAT 旧版 FileId 回退仍生效）；S1 写锁命中 `powershell.exe` PID 44952 handle `0x80c` access `0x12019f` source `both`（RM 380 ms，总耗时约 2.9 s）；
+  - S1 期间卷级 `--usb-scan F:` 命中同一 PID 与测试文件，另报现有占用者：`explorer.exe`（6 条目录句柄：卷根、`\files`、`\.fseventsd`、`\.Spotlight-V100`）和 `arke.exe`（卷根目录句柄）；
+  - 释放后文件级扫描返回 0 占用者（约 2.5 s）；
+  - S2 只读共享占用命中 `powershell.exe` PID 44952 handle `0xa8c` access `0x120089` source `both`（RM 348 ms，总耗时约 3.3 s）；
+  - 临时文件已清理。
+- 解读：`explorer.exe` 的目录句柄可能来自打开的资源管理器窗口/缩略图/索引；`arke.exe` 是第三方压缩/归档工具，持有卷根目录句柄。它们属于“卷上有句柄”而不是“写锁测试文件”，也说明卷级结果需要后续按目录句柄/文件句柄/运行中程序分组（见“仍需完成”）。
+- 仍建议用**非提权** PowerShell 再跑一次同一脚本，确认普通权限下（打不开约 6300 个句柄）仍全部 PASS。
+
 ## 仍需完成
 
 - USB 设备识别在本次 `REMOVABLE + BusTypeUsb` 已验证；**USB 固定盘（DRIVE_FIXED + BusTypeUsb）**只实现识别路径，暂无设备验证。
