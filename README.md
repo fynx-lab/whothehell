@@ -51,7 +51,7 @@
    - **M4 电源**（`--power`：LastWakeTime 换算、wake_armed；45/50 如实标“需管理员”）；非空唤醒历史已拿到；
    - **C5 权限礼仪**：一键提权重扫 / 刷新电源（ShellExecuteW runas + worker 自启 SeDebugPrivilege，打不开 6100→2400）；
    - **M2 U 盘**：识别多分区 Ventoy USB（F: exFAT / G: FAT），F: 的文件级和卷级占用检测已实测，详见 `docs/spikes/usb.md`；安全弹出和快速删除策略尚未实现；
-   - **M6 GPU / capture 麦克风**：已接入；音频输出切换及浏览器开麦由用户实测通过。下一步继续补 M2 弹出链路与产品验收。
+   - **M6 GPU / capture 麦克风**：已接入（GPU 含引擎利用率、Running Time 窗口活跃毫秒、进程专用显存占用，可抓到只占显存无引擎活动的进程）；音频输出切换及浏览器开麦由用户实测通过。下一步继续补 M2 弹出链路与产品验收。
 3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；剩余：**5 个真实用户样本**、Defender 全盘扫描门禁、未覆盖的占用形态（纯 Section、delete-pending、网络共享）及安全弹出验收。
 
 > Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。

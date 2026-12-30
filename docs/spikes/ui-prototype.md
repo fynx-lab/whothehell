@@ -350,3 +350,14 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - **单测**：`restart_manager_reports_current_test_exe`、`wire_roundtrip_preserves_sources_and_restart_manager_metadata`、`cancelled_deep_scan_keeps_restart_manager_partial`。
 - 顺带修复：子进程行协议解析器漏解 `OPENFAIL`，现在 GUI/CLI 能拿到打不开进程的示例名单。
 
+---
+
+## 18. M6 GPU 扩充：显存占用 + Running Time 活跃毫秒（2026-12-30）
+
+- `crates/core/src/gpu.rs` 新增两个 PDH 计数器（同一个 query）：`\GPU Engine(*)\Running Time` 与 `\GPU Process Memory(*)\Dedicated Usage`；缺某个计数器时降级并在报告中给出 warning。
+- 新增字段：`GpuActivity.running_ms`（窗口内引擎活跃时间，100 ns 差额换算）、`GpuActivity.dedicated_bytes`（窗口内最大专用显存）；`GpuReport.warnings`。
+- 排序：有活动（利用率或活跃时间）优先按 max% 降序；仅显存占用的进程（≥32 MiB）按显存降序排在后面。
+- CLI `--gpu` 每行输出 `vram=… MB active=… ms`；GUI 卡片每行显示专用显存与活跃毫秒，仅显存进程显示「仅占显存（无引擎活动）」。
+- 实测：ComfyUI 的 `python.exe` 占着约 11.6 GB 独显专用显存但无引擎活动，旧版完全看不到，新版列出；dwm 33.5% 窗口内活跃 559 ms、kyna_player 16.9% → 326 ms，与利用率量级一致；多次采样未再出现“1 秒活跃 145 秒”的异常值（已过滤计数器溢出/超墙钟跳变）。
+- 单测：`parses_engine_and_memory_instance_names`；详细边界见 `docs/spikes/gpu.md`。
+

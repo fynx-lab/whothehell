@@ -340,6 +340,17 @@ fn hex(v: usize) -> String {
     format!("{v:#x}")
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * MIB;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else {
+        format!("{:.0} MB", b / MIB)
+    }
+}
+
 impl App for Whodunit {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // ---- 1) 打开即自动初检：第一帧之前同步跑完（预算 300 ms）----
@@ -875,7 +886,7 @@ impl App for Whodunit {
             // 卡片 5：谁在唤醒独立显卡（M6 / Spike C）
             ui.card().children(|ui| {
                 ui.heading("谁在用 GPU（独显 / 核显）");
-                ui.text("PDH GPU Engine 利用率 + DXGI LUID→型号（免管理员）。措辞红线：只说“有活动”，不说“被唤醒”。")
+                ui.text("PDH GPU Engine 利用率 / Running Time + GPU Process Memory 专用显存 + DXGI LUID→型号（免管理员）。措辞红线：只说“有活动”，不说“被唤醒”。")
                     .text_sm()
                     .muted();
                 ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
@@ -897,25 +908,40 @@ impl App for Whodunit {
                             .text_sm()
                             .mono();
                         }
+                        for w in &g.warnings {
+                            ui.text(format!("提示：{w}")).text_sm().muted();
+                        }
                         if let Some(e) = &g.error {
                             ui.text(format!("采样失败：{e}")).text_sm();
                         } else if g.activities.is_empty() {
-                            ui.text("采样窗口内没有任何 GPU 引擎活动（全空闲）。").text_sm();
+                            ui.text("采样窗口内没有任何 GPU 引擎活动，也没有 ≥32 MiB 的专用显存占用。").text_sm();
                         } else {
                             for a in &g.activities {
-                                let eng: Vec<String> = a.engines.iter().take(3).map(|(k, v)| format!("{k} {:.1}%", v)).collect();
+                                let activity = if a.engines.is_empty() {
+                                    "仅占显存（无引擎活动）".to_string()
+                                } else {
+                                    let eng: Vec<String> = a.engines.iter().take(3).map(|(k, v)| format!("{k} {:.1}%", v)).collect();
+                                    format!("{} max {:.1}%", eng.join(" / "), a.max_pct)
+                                };
+                                let mut extra = String::new();
+                                if a.dedicated_bytes > 0 {
+                                    extra.push_str(&format!("  显存 {}", format_bytes(a.dedicated_bytes)));
+                                }
+                                if a.running_ms > 0.01 {
+                                    extra.push_str(&format!("  活跃 {:.0} ms", a.running_ms));
+                                }
                                 ui.text(format!(
-                                    "  {:<24} {}  pid {:<6} {}  max {:.1}%",
+                                    "  pid {:<6} {:<22} {} {}{}",
+                                    a.pid,
                                     a.process,
                                     if a.is_discrete { "【独显】" } else { "核显" },
-                                    a.pid,
-                                    eng.join(" / "),
-                                    a.max_pct
+                                    activity,
+                                    extra
                                 ))
                                 .text_sm()
                                 .mono();
                             }
-                            ui.text(format!("（采样 {:.1} s，耗时 {:.0} ms）", g.sample_seconds, g.elapsed_ms)).text_sm().muted();
+                            ui.text(format!("（采样 {:.1} s，耗时 {:.0} ms；活跃时间来自 Running Time 窗口差额）", g.sample_seconds, g.elapsed_ms)).text_sm().muted();
                         }
                     }
                 }
@@ -1309,13 +1335,26 @@ fn main() -> Result<(), cpui::Error> {
             if let Some(e) = &r.error {
                 println!("错误: {e}");
             } else {
-                println!("活动（采样 {:.1} s，按最大利用率降序）:", r.sample_seconds);
+                for w in &r.warnings {
+                    println!("提示: {w}");
+                }
+                println!("活动 / 显存占用（采样 {:.1} s，按活动优先、其次显存降序）:", r.sample_seconds);
                 if r.activities.is_empty() {
-                    println!("  （窗口内未采到任何 GPU 引擎活动）");
+                    println!("  （窗口内未采到任何 GPU 引擎活动，也没有 ≥32 MiB 的专用显存占用）");
                 }
                 for a in &r.activities {
                     let eng: Vec<String> = a.engines.iter().map(|(k, v)| format!("{k} {:.1}%", v)).collect();
-                    println!("  pid={:<6} {:<28} {:<36} {}  max {:.1}%", a.pid, a.process, a.adapter, eng.join(" / "), a.max_pct);
+                    let eng_txt = if eng.is_empty() { "仅显存（无引擎活动）".to_string() } else { eng.join(" / ") };
+                    println!(
+                        "  pid={:<6} {:<28} {:<36} {}  max {:.1}%  vram={:.1} MB  active={:.0} ms",
+                        a.pid,
+                        a.process,
+                        a.adapter,
+                        eng_txt,
+                        a.max_pct,
+                        a.dedicated_bytes as f64 / (1024.0 * 1024.0),
+                        a.running_ms
+                    );
                 }
             }
             println!("耗时 {:.0} ms", r.elapsed_ms);

@@ -3,7 +3,8 @@ param(
     [string]$Exe = 'D:\Side\whodunit\target\release\whodunit.exe',
     [string]$Shot = 'D:\Side\whodunit\spikes\tmp\ui-scrolled.png',
     [string]$Arg = '--port 18082',
-    [int]$PageDowns = 3
+    [int]$PageDowns = 3,
+    [int]$WaitMs = 1500
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -26,7 +27,7 @@ for ($k = 0; $k -lt 80; $k++) {
     if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $p.MainWindowHandle; break }
     Start-Sleep -Milliseconds 50
 }
-Start-Sleep -Milliseconds 1500
+Start-Sleep -Milliseconds $WaitMs
 $r = New-Object W32b+RECT
 for ($j = 0; $j -lt 30; $j++) {
     $p.Refresh()
