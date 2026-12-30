@@ -54,20 +54,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\s01-write-l
 
 ### 2026-12-30 实盘复测（Ventoy F: exFAT）
 
-- 环境：F: `REMOVABLE` exFAT Ventoy serial `0x4e210000`、BusType `7`（USB）；G: `REMOVABLE` FAT VTOYEFI（未写 G:）。测试在**提权 PowerShell** 下运行（输出“提权: 是”）。
+- 环境：F: `REMOVABLE` exFAT Ventoy serial `0x4e210000`、BusType `7`（USB）；G: `REMOVABLE` FAT VTOYEFI（未写 G:）。先后在**提权**与**非提权** PowerShell 下各跑一次，两次均全部 PASS。
 - 结果：**全部 6 项 PASS**。
   - `--volumes` 识别 F:/G: 为 USB 总线；
-  - F: 文件级 `--scan` 返回 `vol=0x4e210000 legacy-index=0x1eab20`（exFAT 旧版 FileId 回退仍生效）；S1 写锁命中 `powershell.exe` PID 44952 handle `0x80c` access `0x12019f` source `both`（RM 380 ms，总耗时约 2.9 s）；
+  - F: 文件级 `--scan` 返回 `vol=0x4e210000 legacy-index=0x1eab20/0x1eaba0`（exFAT 旧版 FileId 回退仍生效）；S1 写锁命中 `powershell.exe` handle `0x80c`/`0xa40` access `0x12019f` source `both`（RM 380/385 ms；提权总耗时约 2.9 s，非提权约 2.35 s）；
   - S1 期间卷级 `--usb-scan F:` 命中同一 PID 与测试文件，另报现有占用者：`explorer.exe`（6 条目录句柄：卷根、`\files`、`\.fseventsd`、`\.Spotlight-V100`）和 `arke.exe`（卷根目录句柄）；
-  - 释放后文件级扫描返回 0 占用者（约 2.5 s）；
-  - S2 只读共享占用命中 `powershell.exe` PID 44952 handle `0xa8c` access `0x120089` source `both`（RM 348 ms，总耗时约 3.3 s）；
+  - 释放后文件级扫描返回 0 占用者（约 2.5 s，非提权约 2.33 s）；
+  - S2 只读共享占用命中 `powershell.exe` handle `0xa8c`/`0xae4` access `0x120089` source `both`（RM 348/386 ms；提权约 3.3 s，非提权约 2.65 s）；
   - 临时文件已清理。
-- 解读：`explorer.exe` 的目录句柄可能来自打开的资源管理器窗口/缩略图/索引；`arke.exe` 是第三方压缩/归档工具，持有卷根目录句柄。它们属于“卷上有句柄”而不是“写锁测试文件”，也说明卷级结果需要后续按目录句柄/文件句柄/运行中程序分组（见“仍需完成”）。
-- 仍建议用**非提权** PowerShell 再跑一次同一脚本，确认普通权限下（打不开约 6300 个句柄）仍全部 PASS。
+- 非提权结果：`打不开 6321～6326`、`超时 106～107`、`熔断 4 个 PID / 跳过 399 句柄`，S1/S2/卷级全部命中；与提权相比仅“打不开”数量不同，普通用户场景也成立。
+- 解读：`explorer.exe` 的目录句柄可能来自打开的资源管理器窗口/缩略图/索引；`arke.exe` 是第三方压缩/归档工具，持有卷根目录句柄。它们属于“卷上有句柄”而不是“写锁测试文件”。
+
+### 卷级结果分组与 explorer 文案（2026-12-30）
+
+- `Holder` 新增 `is_dir: Option<bool>`：只对匹配到的句柄追加一次受 50 ms 超时保护的 `GetFileInformationByHandle`（`WANT_DIR`）；通过 `FILE_ATTRIBUTE_DIRECTORY` 判断目录。线协议新增第 7 列 `1/0/-`，旧格式兼容。
+- CLI `--usb-scan` 新增 `Kind` 列（`file`/`dir`/`-`）；UI 对卷级结果分组显示：“文件句柄（可能阻止写入/删除）”、“目录句柄（资源管理器 / 工作目录 / 索引等）”、“Restart Manager（运行中程序 / 已加载模块）”；普通文件/文件夹扫描保持单一表格。
+- UI 在卷级结果出现 `explorer.exe` 时显示：“资源管理器（explorer.exe）持有的是目录/卷根句柄，常见于打开该盘的窗口、预览或缩略图：请先关闭对应资源管理器窗口，**不要直接结束 explorer 进程**”；其它目录句柄提示关闭对应程序/切换目录。
+- 本机 D: 卷验证：`explorer.exe`（access `0x100081`）正确标为 `dir`；`powershell.exe` S1 句柄标为 `file`；`wslhost.exe` 的目录句柄 access `0x100020` 无读属性权限，无法判定时如实标 `-`（归入文件组但不冒充目录）。新增单测 `volume_results_are_grouped_by_file_dir_and_rm`。
 
 ## 仍需完成
 
 - USB 设备识别在本次 `REMOVABLE + BusTypeUsb` 已验证；**USB 固定盘（DRIVE_FIXED + BusTypeUsb）**只实现识别路径，暂无设备验证。
 - 安全弹出 `CM_Request_Device_Eject` 尚未实现，也**未做真实弹出测试**；系统弹出前还需检查文件写入/缓存状态。当前请使用 Windows 自带的“安全删除硬件”。
 - 快速删除策略、占用来源解释和跨用户/管理员对照仍需验证。
-- GUI 和 CLI 的卷级深扫均复用同一子进程及 15 s 整体超时；本次修复前 CLI 曾直接扫描，现已统一。

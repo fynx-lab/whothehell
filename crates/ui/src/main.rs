@@ -351,6 +351,41 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// 卷级扫描把结果分成“文件句柄 / 目录句柄 / Restart Manager”三类；
+/// 普通路径扫描保持单一表格。
+fn holder_groups(rep: &FindReport) -> Vec<(&'static str, Vec<&handles::Holder>)> {
+    if !rep.target.starts_with("vol:") {
+        return if rep.holders.is_empty() {
+            Vec::new()
+        } else {
+            vec![("", rep.holders.iter().collect())]
+        };
+    }
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut rm = Vec::new();
+    for h in &rep.holders {
+        if h.source == handles::HolderSource::RestartManager {
+            rm.push(h);
+        } else if h.is_dir == Some(true) {
+            dirs.push(h);
+        } else {
+            files.push(h);
+        }
+    }
+    let mut out = Vec::new();
+    if !files.is_empty() {
+        out.push(("文件句柄（可能阻止写入/删除）", files));
+    }
+    if !dirs.is_empty() {
+        out.push(("目录句柄（资源管理器 / 工作目录 / 索引等）", dirs));
+    }
+    if !rm.is_empty() {
+        out.push(("Restart Manager（运行中程序 / 已加载模块）", rm));
+    }
+    out
+}
+
 impl App for Whodunit {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // ---- 1) 打开即自动初检：第一帧之前同步跑完（预算 300 ms）----
@@ -621,33 +656,55 @@ impl App for Whodunit {
                                 .text_sm()
                                 .muted();
                         } else {
-                            ui.container(Style::row().gap(12).w_fill()).children(|ui| {
-                                ui.text("PID").text_sm().muted();
-                                ui.text("进程").text_sm().muted();
-                                ui.text("句柄").text_sm().muted();
-                                ui.text("访问掩码").text_sm().muted();
-                                ui.text("对象名").text_sm().muted();
-                            });
-                            for h in &rep.holders {
-                                ui.key((h.pid, h.handle), |ui| {
-                                    ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
-                                        ui.text(format!("{}", h.pid)).mono();
-                                        ui.text(h.process.clone()).font_medium();
-                                        if h.source == handles::HolderSource::RestartManager {
-                                            ui.text("-").text_sm().muted();
-                                            ui.text("-").text_sm().muted();
-                                        } else {
-                                            ui.text(hex(h.handle)).text_sm().mono();
-                                            ui.text(format!("{:#x}", h.access)).text_sm().mono();
-                                        }
-                                        let obj = if h.source == handles::HolderSource::Both {
-                                            format!("{}  · Restart Manager 也命中", h.object_name)
-                                        } else {
-                                            h.object_name.clone()
-                                        };
-                                        ui.text(obj).text_sm().mono();
-                                    });
+                            for (title, rows) in holder_groups(rep) {
+                                if !title.is_empty() {
+                                    ui.text(format!("{title} — {} 条", rows.len())).text_sm().font_medium();
+                                }
+                                ui.container(Style::row().gap(12).w_fill()).children(|ui| {
+                                    ui.text("PID").text_sm().muted();
+                                    ui.text("进程").text_sm().muted();
+                                    ui.text("句柄").text_sm().muted();
+                                    ui.text("访问掩码").text_sm().muted();
+                                    ui.text("对象名").text_sm().muted();
                                 });
+                                for h in rows {
+                                    ui.key((h.pid, h.handle), |ui| {
+                                        ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
+                                            ui.text(format!("{}", h.pid)).mono();
+                                            ui.text(h.process.clone()).font_medium();
+                                            if h.source == handles::HolderSource::RestartManager {
+                                                ui.text("-").text_sm().muted();
+                                                ui.text("-").text_sm().muted();
+                                            } else {
+                                                ui.text(hex(h.handle)).text_sm().mono();
+                                                ui.text(format!("{:#x}", h.access)).text_sm().mono();
+                                            }
+                                            let obj = if h.source == handles::HolderSource::Both {
+                                                format!("{}  · Restart Manager 也命中", h.object_name)
+                                            } else {
+                                                h.object_name.clone()
+                                            };
+                                            ui.text(obj).text_sm().mono();
+                                        });
+                                    });
+                                }
+                            }
+                            if rep.target.starts_with("vol:") {
+                                let has_explorer = rep.holders.iter().any(|h| h.process.eq_ignore_ascii_case("explorer.exe"));
+                                if has_explorer {
+                                    ui.text("资源管理器（explorer.exe）持有的是目录/卷根句柄，常见于打开该盘的窗口、预览或缩略图：请先关闭对应资源管理器窗口，不要直接结束 explorer 进程。")
+                                        .text_sm()
+                                        .muted();
+                                }
+                                let has_other_dir = rep
+                                    .holders
+                                    .iter()
+                                    .any(|h| h.is_dir == Some(true) && !h.process.eq_ignore_ascii_case("explorer.exe"));
+                                if has_other_dir {
+                                    ui.text("其他目录句柄通常来自打开该盘的窗口、工作目录、索引或归档/解压工具；请关闭对应程序或切换目录后再拔盘。")
+                                        .text_sm()
+                                        .muted();
+                                }
                             }
                         }
                         ui.text(format!(
@@ -1092,16 +1149,21 @@ fn print_report(rep: &FindReport) {
         println!("占用者 : （无）");
     } else {
         println!("占用者 :");
-        println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {}", "PID", "Process", "Handle", "Access", "Source", "ObjectName");
+        println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {:<4} {}", "PID", "Process", "Handle", "Access", "Source", "Kind", "ObjectName");
         for h in &rep.holders {
             let source = match h.source {
                 handles::HolderSource::Handle => "handle",
                 handles::HolderSource::RestartManager => "rm",
                 handles::HolderSource::Both => "both",
             };
+            let kind = match h.is_dir {
+                Some(true) => "dir",
+                Some(false) => "file",
+                None => "-",
+            };
             let handle = if h.source == handles::HolderSource::RestartManager { "-".to_string() } else { hex(h.handle) };
             let access = if h.source == handles::HolderSource::RestartManager { "-".to_string() } else { format!("{:#x}", h.access) };
-            println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {}", h.pid, h.process, handle, access, source, h.object_name);
+            println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {:<4} {}", h.pid, h.process, handle, access, source, kind, h.object_name);
         }
     }
     if rep.rm_checked {
@@ -1175,6 +1237,7 @@ mod tests {
                 access: 0,
                 object_name: "Restart Manager".into(),
                 source: handles::HolderSource::RestartManager,
+                is_dir: None,
             }],
             rm_checked: true,
             rm_hits: 1,
@@ -1201,6 +1264,45 @@ mod tests {
         assert_eq!(rep.holders[0].source, handles::HolderSource::RestartManager);
         assert_eq!(rep.file_id, "id=1");
         assert!(rep.rm_checked);
+    }
+
+    #[test]
+    fn volume_results_are_grouped_by_file_dir_and_rm() {
+        let mk = |pid: u32, process: &str, source, is_dir| handles::Holder {
+            pid,
+            process: process.into(),
+            handle: pid as usize * 16,
+            access: 0x100081,
+            object_name: format!(r"\Device\HarddiskVolume14\{process}"),
+            source,
+            is_dir,
+        };
+        let rep = FindReport {
+            target: "vol:1310785536".into(),
+            holders: vec![
+                mk(1, "explorer.exe", handles::HolderSource::Handle, Some(true)),
+                mk(2, "arke.exe", handles::HolderSource::Handle, Some(true)),
+                mk(3, "powershell.exe", handles::HolderSource::Both, Some(false)),
+                mk(4, "game.exe", handles::HolderSource::RestartManager, None),
+            ],
+            ..Default::default()
+        };
+        let groups = holder_groups(&rep);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].1.len(), 1);
+        assert_eq!(groups[0].1[0].process, "powershell.exe");
+        assert_eq!(groups[1].1.len(), 2);
+        assert_eq!(groups[2].1.len(), 1);
+        assert_eq!(groups[2].1[0].process, "game.exe");
+
+        let file_rep = FindReport {
+            target: r"D:\tmp\a.txt".into(),
+            holders: vec![mk(1, "explorer.exe", handles::HolderSource::Handle, Some(true))],
+            ..Default::default()
+        };
+        let flat = holder_groups(&file_rep);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].0, "");
     }
 
     #[test]

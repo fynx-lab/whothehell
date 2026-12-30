@@ -378,6 +378,8 @@ pub struct Holder {
     pub access: u32,
     pub object_name: String,
     pub source: HolderSource,
+    /// 句柄指向目录时为 Some(true)；仅对匹配到的句柄查询，且同样在可控超时的 probe 线程里做
+    pub is_dir: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -487,9 +489,11 @@ unsafe impl Send for SendHandle {}
 struct ProbeResult {
     id: Option<FileIdentity>,
     name: Option<String>,
+    is_dir: Option<bool>,
 }
 const WANT_NAME: u8 = 1;
 const WANT_FILEID: u8 = 2;
+const WANT_DIR: u8 = 4;
 
 struct Probe {
     jobs: Option<mpsc::SyncSender<(SendHandle, u8)>>,
@@ -517,6 +521,9 @@ impl Probe {
                     }
                     if flags & WANT_NAME != 0 {
                         res.name = query_object_name(h);
+                    }
+                    if flags & WANT_DIR != 0 {
+                        res.is_dir = is_directory_handle(h);
                     }
                     if res_tx.send(res).is_err() {
                         break;
@@ -597,6 +604,15 @@ fn file_id_of_handle(h: HANDLE) -> Option<FileIdentity> {
     let serial = legacy[7];
     let index = (u64::from(legacy[11]) << 32) | u64::from(legacy[12]);
     (serial != 0).then_some(FileIdentity::Legacy { serial, index })
+}
+
+fn is_directory_handle(h: HANDLE) -> Option<bool> {
+    let mut legacy = [0u32; 13];
+    if unsafe { GetFileInformationByHandle(h, legacy.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    // BY_HANDLE_FILE_INFORMATION.dwFileAttributes 在偏移 0，FILE_ATTRIBUTE_DIRECTORY=0x10。
+    Some(legacy[0] & 0x10 != 0)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -729,6 +745,7 @@ fn apply_rm_result(rep: &mut FindReport, rm: &RmResult) {
                 access: 0,
                 object_name: description,
                 source: HolderSource::RestartManager,
+                is_dir: None,
             });
         }
     }
@@ -881,6 +898,10 @@ fn scan_bucket(
                 }
             };
             if matched(id) {
+                let is_dir = match q.probe(dup, WANT_DIR, PER_PROBE_TIMEOUT) {
+                    Some(x) => x.is_dir,
+                    None => None,
+                };
                 let obj = match name_cache_q.probe(dup, WANT_NAME, PER_PROBE_TIMEOUT) {
                     Some(x) => x.name.unwrap_or_else(|| "<无名>".into()),
                     None => "<取名超时>".into(),
@@ -892,6 +913,7 @@ fn scan_bucket(
                     access: e.access,
                     object_name: obj,
                     source: HolderSource::Handle,
+                    is_dir,
                 });
             }
             unsafe { CloseHandle(dup) };
@@ -1110,7 +1132,12 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
                 let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let object_name = it.next().unwrap_or("").to_string();
                 let source = HolderSource::parse(it.next().unwrap_or("handle").trim());
-                rep.holders.push(Holder { pid, process, handle, access, object_name, source });
+                let is_dir = match it.next().unwrap_or("-").trim() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                };
+                rep.holders.push(Holder { pid, process, handle, access, object_name, source, is_dir });
             }
             Some("OPENFAIL") => {
                 let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1261,13 +1288,18 @@ pub fn wire_text(rep: &FindReport) -> String {
     }
     for h in &rep.holders {
         out.push_str(&format!(
-            "HOLDER\t{}\t{}\t{:#x}\t{:#x}\t{}\t{}\n",
+            "HOLDER\t{}\t{}\t{:#x}\t{:#x}\t{}\t{}\t{}\n",
             h.pid,
             h.process.replace('\t', " "),
             h.handle,
             h.access,
             h.object_name.replace('\t', " "),
-            h.source.as_str()
+            h.source.as_str(),
+            match h.is_dir {
+                Some(true) => "1",
+                Some(false) => "0",
+                None => "-",
+            }
         ));
     }
     for (pid, name, handle, access) in &rep.timeout_samples {
@@ -1314,7 +1346,12 @@ pub fn parse_wire_text(text: &str) -> FindReport {
                 let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let object_name = it.next().unwrap_or("").to_string();
                 let source = HolderSource::parse(it.next().unwrap_or("handle").trim());
-                rep.holders.push(Holder { pid, process, handle, access, object_name, source });
+                let is_dir = match it.next().unwrap_or("-").trim() {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                };
+                rep.holders.push(Holder { pid, process, handle, access, object_name, source, is_dir });
             }
             Some("TIMEOUT") => {
                 let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1370,6 +1407,7 @@ mod tests {
             access: if source == HolderSource::RestartManager { 0 } else { 0x12019f },
             object_name: "obj".into(),
             source,
+            is_dir: if source == HolderSource::Handle { Some(false) } else { None },
         }
     }
 
@@ -1396,6 +1434,8 @@ mod tests {
         assert_eq!(back.holders[1].source, HolderSource::RestartManager);
         assert_eq!(back.holders[2].source, HolderSource::Both);
         assert_eq!(back.holders[2].handle, 0x40);
+        assert_eq!(back.holders[0].is_dir, Some(false));
+        assert_eq!(back.holders[1].is_dir, None);
         assert_eq!(back.open_failed_pids, vec![(99, "protected.exe".into())]);
         assert!(back.rm_checked);
         assert_eq!(back.rm_hits, 2);
@@ -1406,6 +1446,7 @@ mod tests {
         let old = parse_wire_text(legacy);
         assert_eq!(old.holders.len(), 1);
         assert_eq!(old.holders[0].source, HolderSource::Handle);
+        assert_eq!(old.holders[0].is_dir, None);
         assert!(!old.rm_checked);
     }
 

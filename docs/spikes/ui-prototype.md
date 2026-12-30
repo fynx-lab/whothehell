@@ -283,8 +283,8 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 
 - **安全弹出**：`CM_Request_Device_Eject`（SetupAPI/CfgMgr32 拿 devnode）未接；`FSCTL_LOCK/DISMOUNT_VOLUME` 强卸（V0.2，默认关）也未接。
 - **快速删除策略判定**（Win10 1809+ 可移动盘默认快速删除 → 此时本不需安全弹出，应在结果里说明）未接。
-- **explorer.exe 的处置建议**（关窗口/关预览/重启 explorer，**不能建议杀 explorer**）只写在文档里，UI 还没做针对性文案。
-- 卷级扫描目前不区分“目录句柄/工作目录/文件写锁”，全部平铺；按典型元凶分组待做。
+- **explorer.exe 的处置建议**（关闭窗口/预览，**不能建议杀 explorer**）**2026-12-30 已上 UI**（卷级结果出现 explorer.exe 时的专项文案）；
+- **卷级结果分组** **2026-12-30 已做**：`Holder.is_dir` 区分文件/目录句柄，UI 分“文件句柄 / 目录句柄 / Restart Manager”三组，CLI 新增 `Kind` 列；无法查属性的句柄（如 `wslhost.exe` 的 `0x100020`）如实标 `-`。实盘与 D: 卷验证见 `usb.md`。
 - F: exFAT 的文件级与卷级扫描已验；G: FAT 只读枚举已验，未在 EFI 分区写入测试文件；USB 固定盘仍待设备验证。
 
 ---
