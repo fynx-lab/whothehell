@@ -79,6 +79,8 @@ struct Whodunit {
     volume_rx: Option<Receiver<Vec<usb::Volume>>>,
     volume_loading: bool,
     volume_loaded: bool,
+    /// 用户在 GUI 里点了“安全弹出”后等待二次确认的盘符
+    eject_confirm: Option<String>,
 
     // ---- M6 GPU ----
     gpu: Option<gpu::GpuReport>,
@@ -131,6 +133,7 @@ impl Default for Whodunit {
             volume_rx: None,
             volume_loading: false,
             volume_loaded: false,
+            eject_confirm: None,
             gpu: None,
             gpu_rx: None,
             gpu_started: false,
@@ -515,12 +518,16 @@ impl App for Whodunit {
         let mut want_vol_refresh = false;
         let mut want_gpu_refresh = false;
         let mut want_usb_scan: Option<u32> = None;
+        let mut ask_eject: Option<String> = None;
+        let mut cancel_eject_prompt = false;
+        let mut do_eject: Option<String> = None;
         let mut want_elev_power = false;
         let port_report = self.port_report.clone();
         let power_rep = self.power.clone();
         let gpu_rep = self.gpu.clone();
         let volumes_snapshot = self.volumes.clone();
         let volume_loading = self.volume_loading;
+        let eject_confirm = self.eject_confirm.clone();
         let elevated_now = self.elevated;
         let elevate_pending = self.elevate_pending.clone();
         let elevate_error = self.elevate_error.clone();
@@ -692,7 +699,7 @@ impl App for Whodunit {
                             if rep.target.starts_with("vol:") {
                                 let has_explorer = rep.holders.iter().any(|h| h.process.eq_ignore_ascii_case("explorer.exe"));
                                 if has_explorer {
-                                    ui.text("资源管理器（explorer.exe）持有的是目录/卷根句柄，常见于打开该盘的窗口、预览或缩略图：请先关闭对应资源管理器窗口，不要直接结束 explorer 进程。")
+                                    ui.text("资源管理器（explorer.exe）持有的是目录/卷根句柄：目录句柄不一定会阻止弹出；若系统拒绝弹出，关闭对应资源管理器窗口/预览后再试，不要直接结束 explorer 进程。")
                                         .text_sm()
                                         .muted();
                                 }
@@ -701,7 +708,7 @@ impl App for Whodunit {
                                     .iter()
                                     .any(|h| h.is_dir == Some(true) && !h.process.eq_ignore_ascii_case("explorer.exe"));
                                 if has_other_dir {
-                                    ui.text("其他目录句柄通常来自打开该盘的窗口、工作目录、索引或归档/解压工具；请关闭对应程序或切换目录后再拔盘。")
+                                    ui.text("其他目录句柄通常来自打开该盘的窗口、工作目录、索引或归档/解压工具；若弹出被拒绝，请关闭对应程序或切换目录后再试。")
                                         .text_sm()
                                         .muted();
                                 }
@@ -823,7 +830,7 @@ impl App for Whodunit {
             // 卡片 3b：U 盘 / 移动盘为何拔不出（M2 · 目前只做“谁占着这个卷”）
             ui.card().children(|ui| {
                 ui.heading("U 盘 / 移动盘为何拔不出");
-                ui.text("盘符 → 卷（QueryDosDevice + 卷序列号）→ 扫「句柄落在这个卷上」的进程。自动弹出（CM_Request_Device_Eject）与快速删除策略判定还没接。")
+                ui.text("盘符 → 卷（QueryDosDevice + 卷序列号）→ 扫「句柄落在这个卷上」的进程；并显示磁盘移除策略。安全弹出需点击并二次确认，会卸载整个 USB 设备（含同一磁盘上的所有分区）。")
                     .text_sm()
                     .muted();
                 let candidates: Vec<&usb::Volume> = volumes_snapshot.iter().filter(|v| v.removable || v.usb_bus).collect();
@@ -843,14 +850,37 @@ impl App for Whodunit {
                     }
                 } else {
                     for v in candidates {
-                        ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
-                            ui.text(format!("{}  {}  {}  {}  卷序列号 {:#010x}  {}", v.drive, v.label, v.file_system, if v.usb_bus { "USB 总线" } else { "可移动盘" }, v.serial, v.device_path)).mono();
-                            if v.serial != 0 {
-                                if ui.button("查占用者").clicked() {
-                                    want_usb_scan = Some(v.serial);
+                        let confirming = eject_confirm.as_deref() == Some(v.drive.as_str());
+                        ui.container(Style::column().gap(4).w_fill()).children(|ui| {
+                            ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                ui.text(format!("{}  {}  {}  {}  卷序列号 {:#010x}  {}", v.drive, v.label, v.file_system, if v.usb_bus { "USB 总线" } else { "可移动盘" }, v.serial, v.device_path)).mono();
+                                if v.serial != 0 {
+                                    if ui.button("查占用者").clicked() {
+                                        want_usb_scan = Some(v.serial);
+                                    }
+                                } else {
+                                    ui.text("无法读取卷序列号，不能进行卷级扫描").text_sm().muted();
                                 }
-                            } else {
-                                ui.text("无法读取卷序列号，不能进行卷级扫描").text_sm().muted();
+                            });
+                            ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                let policy = match v.removal_policy {
+                                    Some(p) => format!("移除策略：{p} · {}", usb::policy_label(p)),
+                                    None => "移除策略：未知（设备不支持查询）".to_string(),
+                                };
+                                ui.text(policy).text_sm().muted();
+                                if confirming {
+                                    if ui.button("确认弹出").primary().clicked() {
+                                        do_eject = Some(v.drive.clone());
+                                    }
+                                    if ui.button("取消").clicked() {
+                                        cancel_eject_prompt = true;
+                                    }
+                                } else if ui.button("安全弹出").clicked() {
+                                    ask_eject = Some(v.drive.clone());
+                                }
+                            });
+                            if confirming {
+                                ui.text(format!("确认安全弹出 {}？会卸载整个 USB 设备（含同一磁盘上的所有分区）。", v.drive)).text_sm();
                             }
                         });
                     }
@@ -1049,6 +1079,28 @@ impl App for Whodunit {
         if let Some(serial) = want_usb_scan {
             let waker = ui.waker();
             self.start_scan(format!("vol:{serial}"), waker);
+            ui.request_repaint();
+        }
+        if let Some(d) = ask_eject {
+            self.eject_confirm = Some(d);
+            ui.request_repaint();
+        }
+        if cancel_eject_prompt {
+            self.eject_confirm = None;
+            ui.request_repaint();
+        }
+        if let Some(d) = do_eject {
+            self.eject_confirm = None;
+            match usb::eject_volume(&d) {
+                Ok(info) => {
+                    self.last_action = Some(format!("已请求安全弹出 {}（设备 {}）", d, info.disk.instance_id));
+                    self.volumes.clear();
+                    self.volume_loaded = false;
+                }
+                Err(e) => {
+                    self.last_action = Some(format!("安全弹出失败：{e}"));
+                }
+            }
             ui.request_repaint();
         }
         if want_elev_scan {
@@ -1462,11 +1514,53 @@ fn main() -> Result<(), cpui::Error> {
             println!("耗时 {:.0} ms", r.elapsed_ms);
             return Ok(());
         }
+        Some("--eject-info") => {
+            if let Some(d) = args.get(1) {
+                match usb::ejection_info(d) {
+                    Ok(info) => {
+                        println!("盘符 {}  device_number={}  target_devnode={}", info.drive, info.device_number, info.target_devnode);
+                        for (role, n) in std::iter::once(("disk", &info.disk)).chain(info.ancestors.iter().map(|n| ("parent", n))) {
+                            println!(
+                                "  [{}] devnode={} id={} removable={} caps={:?} policy={:?}",
+                                role, n.devnode, n.instance_id, n.removable, n.capabilities, n.removal_policy
+                            );
+                        }
+                        if let Some(p) = info.removal_policy() {
+                            println!("移除策略：{}（{}）", p, usb::policy_label(p));
+                        }
+                    }
+                    Err(e) => eprintln!("查询失败：{e}"),
+                }
+            } else {
+                eprintln!("用法：whodunit --eject-info <盘符，如 F>");
+            }
+            return Ok(());
+        }
+        Some("--eject") => {
+            if let Some(d) = args.get(1) {
+                match usb::eject_volume(d) {
+                    Ok(info) => {
+                        println!("已请求安全弹出 {}（目标节点 {}）", info.drive, info.disk.instance_id);
+                    }
+                    Err(e) => {
+                        eprintln!("安全弹出失败：{e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                eprintln!("用法：whodunit --eject <盘符，如 F>");
+            }
+            return Ok(());
+        }
         Some("--volumes") => {
             for v in usb::volumes() {
+                let policy = v
+                    .removal_policy
+                    .map(|p| format!(" policy={p}({})", usb::policy_label(p)))
+                    .unwrap_or_default();
                 println!(
-                    "{}  {:<9} {:<6} {:<8} serial={:#010x}  bus={:?}  {}  {}",
-                    v.drive, v.drive_type, v.file_system, v.label, v.serial, v.bus_type, v.device_path,
+                    "{}  {:<9} {:<6} {:<8} serial={:#010x}  bus={:?}{}  {}  {}",
+                    v.drive, v.drive_type, v.file_system, v.label, v.serial, v.bus_type, policy, v.device_path,
                     if v.usb_bus { "<== USB 总线" } else if v.removable { "<== 可移动" } else { "" }
                 );
             }
