@@ -116,9 +116,29 @@ File 类型句柄（PID>0） : 18654      已取名 : 14017
 
 ### 3.5 新测的占用形态：内存映射（S8，`s08-mmap.ps1`）
 
-- .NET `MemoryMappedFile`（`leaveOpen=false`，建映射后关掉 `FileStream`）场景下：**进程仍持有一个 File 句柄**（`0x12019f`），所以通道 A（RM，264 ms）和通道 B（命中）都看得到。
-- ⚠️ **仍然没构造出「只有 Section 句柄、没有 File 句柄」的纯映射态** → “只查 File 类型句柄会漏掉纯 Section 占用”这个**已知缺口尚未实测证实**，后续必须补（否则会误以为覆盖完了）。
+- 早期 .NET `MemoryMappedFile`（`leaveOpen=false`）样本阶段：**进程仍持有一个 File 句柄**（`0x12019f`），所以通道 A（RM，264 ms）和通道 B（命中）都看得到。
+- 2026-12-30 重写 `s08-mmap.ps1` 为 Win32 `CreateFileW` → `CreateFileMappingW` → `MapViewOfFile` → **立刻 `CloseHandle(file)`**，进程只留 Section 句柄 + 视图，无 File 句柄。
+  - Whodunit 深扫：目标文件路径存在时返回 **0 个占用者**（只查 File 类型确实看不到纯 Section）。
+  - 但在这个本地样本中，映射期间用 .NET `File.Delete` **仍能删除成功**（路径消失，映射仍持有）；因此普通数据文件映射不一定会阻塞“删除”。运行中的 exe / DLL 则确实删不掉，现已由通道 A 覆盖。
+  - 结论：纯 Section 占用仍是深扫的已知覆盖边界（未实现 Section 到文件路径/ID 的归因）；删除失败的常见场景不依赖它。
 - 另一个踩到的坑：`MemoryMappedFile.CreateFromFile` 带 `null` 名字时，PowerShell 5.1 的 `Add-Type` 会因重载歧义编译失败 → 名字必须给非 null 字符串。
+
+### 3.6 产品化：补回通道 A（Restart Manager）并与深扫合并（2026-12-30）
+
+- 产品代码里发现**漏接了通道 A**：`crates/core/src/handles.rs` 之前只有句柄深扫（通道 B）。后果：把正在运行的 `whodunit.exe` 复制一份并启动后，对它 `--scan` 返回“占用者（无）”，耗时约 7.2 s，但实际上程序在运行、文件无法覆盖/删除。
+- 已实现：`restart_manager()` 动态加载 `rstrtmgr.dll`（`RmStartSession` / `RmRegisterResources` / `RmGetList` / `RmEndSession`），先于深扫运行；结果按 PID 与句柄结果合并去重，`HolderSource` 区分 `Handle` / `RestartManager` / `Both`，行协议新增第 6 列 source 和 `RMCHECK` 元数据行（旧格式无 source 时默认为 Handle）。
+- 实测（Win11 26300，非管理员；每次深扫约 6.6–7.1 s，RM 约 350–380 ms）：
+
+| 场景 | RM 结果 | 合并后显示 |
+|---|---|---|
+| 复制并启动的 `running-whodunit.exe` | 命中 PID（类型 Console） | `source=rm`，handle/access 为 `-`，说明“Restart Manager：运行中的程序或已加载模块”；修复前为 0 占用者 |
+| S1 写锁文件 | 命中 powershell | 同一 PID 标为 `both`，保留深扫句柄 `0x974` / access `0x12019f` |
+| S2 只读打开 | 命中 powershell | 同一 PID 标为 `both`，保留深扫句柄 `0x928` / access `0x120089` |
+| S3 目录工作目录锁 | 目录不支持（RM 跳过） | `source=handle`，子进程 handle `0x60` / access `0x100020` |
+
+- **GUI 快路径**：深扫子进程启动的同时，后台先用 `find_holders_restart_manager()` 跑通道 A；有命中则发出 `ScanEvent::Partial`，界面在深扫仍进行时先展示 RM 命中（实测深扫进度 1.7 s、尚未完成时已显示目标/FileId/表头，约 0.4 s 后 RM 数据已到）；深扫完成后以合并结果覆盖。若深扫被取消/超时/失败，保留已经展示的 RM 真实命中，不用空失败报告覆盖（单测 `cancelled_deep_scan_keeps_restart_manager_partial`）。
+- 顺带修复：子进程行协议解析器之前漏解 `OPENFAIL`，导致 GUI/CLI 拿不到“打不开的进程示例”；现已补上并有 wire roundtrip 单测。
+- 新增单测：`restart_manager_reports_current_test_exe`（真实调用 RM 并断言报告当前测试进程）、`wire_roundtrip_preserves_sources_and_restart_manager_metadata`。
 
 ---
 
@@ -157,7 +177,7 @@ File 类型句柄（PID>0） : 18654      已取名 : 14017
 - [x] **Defender 自定义扫描**（非提权，`MpCmdRun -ScanType 3` 两个 exe 均 0 检出）；**全盘扫描**仍未做
 - [x] **Win10 19044 基线**（2026-12-27 通过，19044.3031 / IoT LTSC 2021 / 提权）：`File` 索引 = **37**（Win11=42）、通道 A/B 三条对照逐条复现、1 个阻塞句柄被熔断未挂起、耗时 0.37–0.43 s（小机器句柄只有 3.9 万）—— 详见 `win10-baseline.md`
 - [ ] **5 个真实用户样本**（≥90% 命中率）—— 需要真人，脚本替代不了。
-- [ ] 更多占用形态：**纯 Section（内存映射）**、删除挂起（delete-pending）、网络共享句柄、U 盘（F2）。
+- [ ] 更多占用形态：**纯 Section（内存映射）**（2026-12-30 已构造：深扫确实 0 命中，见 §3.5；本地删除仍成功，优先级降低）、删除挂起（delete-pending）、网络共享句柄、U 盘（F2）。
 - [ ] `find` 的“熔断”已知仍可能造成漏报：阈值 1 已在 CI 实际漏报，现改为 3 次/进程；被熔断的 PID 里若恰好有真占用者仍会漏 —— 结果已给出熔断统计，仍需把“未能检查的进程列表”做成 UI 可操作提示。
 
 ## 7. 复现

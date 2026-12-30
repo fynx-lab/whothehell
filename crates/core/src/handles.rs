@@ -1,8 +1,10 @@
-//! M1 — 「谁占着这个文件 / 文件夹」：句柄表深扫（通道 B）。
+//! M1 — 「谁占着这个文件 / 文件夹」：Restart Manager（通道 A）+ 句柄表深扫（通道 B）。
 //!
 //! 从 `spikes/spike0/src/bin/handlescan.rs` 移植（那套逻辑已在 Win11 26300 与 Win10 19044 双基线验证，
 //! 见 docs/spikes/handle-scan.md 与 docs/spikes/win10-baseline.md）。要点：
-//! - 只查 `ObjectTypeIndex == File` 的句柄（索引**运行时解析**：Win11=42、Win10=37）；
+//! - 通道 A（Restart Manager，官方，约 0.3–0.5 s）能报出运行中的 exe / 已加载模块 / 部分只读打开；
+//!  目录不受支持（rc=5），交给通道 B；结果与通道 B 合并去重，`HolderSource` 标明来源。
+//! - 通道 B 只查 `ObjectTypeIndex == File` 的句柄（索引**运行时解析**：Win11=42、Win10=37）；
 //! - 身份匹配用 `(卷序列号 + FileId)`，**不做字符串比路径**；
 //! - 可能阻塞的调用（`GetFileInformationByHandleEx(FileIdInfo)`、`NtQueryObject(ObjectName)`）都在
 //!   独立工作线程里跑，主线程 `recv_timeout(50 ms)`，超时 `TerminateThread` 后重建线程；
@@ -190,8 +192,183 @@ fn nqo() -> Option<NtQueryObjectFn> {
 }
 
 // ---------------------------------------------------------------------------
+// 通道 A：Restart Manager（rstrtmgr.dll，动态解析）
+// 官方 API：快（数百 ms），能报出运行中的 exe / 已加载模块 / 部分只读打开；
+// 对目录不支持（RmRegisterResources 返回 5），仍由句柄深扫覆盖。
+// ---------------------------------------------------------------------------
+
+type UINT = u32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RmUniqueProcess {
+    dwProcessId: DWORD,
+    ProcessStartTime: [DWORD; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RmProcessInfo {
+    Process: RmUniqueProcess,
+    strAppName: [u16; 256],
+    strServiceShortName: [u16; 64],
+    ApplicationType: i32,
+    AppStatus: ULONG,
+    TSSessionId: DWORD,
+    bRestartable: BOOL,
+}
+
+impl Default for RmProcessInfo {
+    fn default() -> Self {
+        let mut v: Self = unsafe { std::mem::zeroed() };
+        v.ApplicationType = -1;
+        v
+    }
+}
+
+type RmStartSessionFn = unsafe extern "system" fn(*mut DWORD, DWORD, *mut u16) -> DWORD;
+type RmRegisterResourcesFn =
+    unsafe extern "system" fn(DWORD, UINT, *const LPCWSTR, UINT, *const RmUniqueProcess, UINT, *const LPCWSTR) -> DWORD;
+type RmGetListFn = unsafe extern "system" fn(DWORD, *mut UINT, *mut UINT, *mut RmProcessInfo, *mut DWORD) -> DWORD;
+type RmEndSessionFn = unsafe extern "system" fn(DWORD) -> DWORD;
+
+#[derive(Clone, Debug)]
+struct RmHit {
+    pid: u32,
+    process: String,
+    service: String,
+    application_type: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RmResult {
+    hits: Vec<RmHit>,
+    ms: f64,
+    error: Option<String>,
+}
+
+fn utf16_fixed(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn restart_manager(path: &str) -> RmResult {
+    let started = Instant::now();
+    let mut out = RmResult::default();
+    // Restart Manager 对目录返回 ERROR_ACCESS_DENIED，不当作故障，交给句柄深扫。
+    if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false) {
+        out.ms = started.elapsed().as_secs_f64() * 1000.0;
+        out.error = Some("目录不受 Restart Manager 支持（已用句柄深扫）".into());
+        return out;
+    }
+    let (Some(p_start), Some(p_reg), Some(p_get), Some(p_end)) = (
+        load_proc("rstrtmgr.dll", "RmStartSession"),
+        load_proc("rstrtmgr.dll", "RmRegisterResources"),
+        load_proc("rstrtmgr.dll", "RmGetList"),
+        load_proc("rstrtmgr.dll", "RmEndSession"),
+    ) else {
+        out.ms = started.elapsed().as_secs_f64() * 1000.0;
+        out.error = Some("无法加载 Restart Manager（rstrtmgr.dll）".into());
+        return out;
+    };
+    let f_start: RmStartSessionFn = unsafe { std::mem::transmute(p_start) };
+    let f_reg: RmRegisterResourcesFn = unsafe { std::mem::transmute(p_reg) };
+    let f_get: RmGetListFn = unsafe { std::mem::transmute(p_get) };
+    let f_end: RmEndSessionFn = unsafe { std::mem::transmute(p_end) };
+
+    let mut session: DWORD = 0;
+    let mut key = [0u16; 33];
+    let rc = unsafe { f_start(&mut session, 0, key.as_mut_ptr()) };
+    if rc != 0 {
+        out.ms = started.elapsed().as_secs_f64() * 1000.0;
+        out.error = Some(format!("RmStartSession 失败（错误码 {rc}）"));
+        return out;
+    }
+
+    let file = wide(path);
+    let ptrs = [file.as_ptr() as LPCWSTR];
+    let rc = unsafe { f_reg(session, 1, ptrs.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null()) };
+    if rc != 0 {
+        unsafe { f_end(session) };
+        out.ms = started.elapsed().as_secs_f64() * 1000.0;
+        out.error = Some(format!("RmRegisterResources 失败（错误码 {rc}）"));
+        return out;
+    }
+
+    let mut needed: UINT = 0;
+    let mut count: UINT = 0;
+    let mut reasons: DWORD = 0;
+    let mut rc = unsafe { f_get(session, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons) };
+    let mut list: Vec<RmProcessInfo> = Vec::new();
+    if rc == 234 {
+        // ERROR_MORE_DATA：先拿数量，再按所需容量取列表。
+        let cap = needed.max(count);
+        list = vec![RmProcessInfo::default(); cap as usize];
+        count = cap;
+        rc = unsafe { f_get(session, &mut needed, &mut count, list.as_mut_ptr(), &mut reasons) };
+        if rc == 0 {
+            list.truncate(count as usize);
+        } else {
+            list.clear();
+            out.error = Some(format!("RmGetList 失败（错误码 {rc}）"));
+        }
+    } else if rc != 0 {
+        out.error = Some(format!("RmGetList 失败（错误码 {rc}）"));
+    }
+    unsafe { f_end(session) };
+
+    for p in &list {
+        let app = utf16_fixed(&p.strAppName);
+        let service = utf16_fixed(&p.strServiceShortName);
+        let process = if !app.trim().is_empty() {
+            app.trim().to_string()
+        } else if !service.trim().is_empty() {
+            service.trim().to_string()
+        } else {
+            "?".into()
+        };
+        out.hits.push(RmHit {
+            pid: p.Process.dwProcessId,
+            process,
+            service: service.trim().to_string(),
+            application_type: p.ApplicationType,
+        });
+    }
+    out.ms = started.elapsed().as_secs_f64() * 1000.0;
+    out
+}
+
+// ---------------------------------------------------------------------------
 // 公开类型
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HolderSource {
+    /// 仅句柄表深扫命中
+    Handle,
+    /// 仅 Restart Manager 报告（典型：运行中的 exe / 已加载 DLL，没有 File 句柄可扫）
+    RestartManager,
+    /// 两条通道都命中
+    Both,
+}
+
+impl HolderSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HolderSource::Handle => "handle",
+            HolderSource::RestartManager => "rm",
+            HolderSource::Both => "both",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "rm" => HolderSource::RestartManager,
+            "both" => HolderSource::Both,
+            _ => HolderSource::Handle,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Holder {
@@ -200,6 +377,7 @@ pub struct Holder {
     pub handle: usize,
     pub access: u32,
     pub object_name: String,
+    pub source: HolderSource,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -218,6 +396,12 @@ pub struct FindReport {
     /// 打不开的进程示例（去重，最多 12 个）：(pid, 进程名)
     pub open_failed_pids: Vec<(u32, String)>,
     pub elapsed_ms: f64,
+    /// 通道 A（Restart Manager）是否成功执行（目录不支持，卷级扫描也不适用）
+    pub rm_checked: bool,
+    /// Restart Manager 原始返回的进程数（与深扫合并前）
+    pub rm_hits: usize,
+    pub rm_ms: f64,
+    pub rm_error: Option<String>,
     pub error: Option<String>,
     /// 被用户取消（子进程被 kill）
     pub cancelled: bool,
@@ -507,7 +691,69 @@ pub fn find_holders_progress(target: &str, progress: &mut dyn FnMut(usize, usize
         return rep;
     }
 
+    // 通道 A：Restart Manager 先跑（数百 ms），能直接报出运行中的 exe / 已加载模块。
+    let rm = restart_manager(&canon);
     scan_into(&mut rep, &start, progress, |id| id == Some(tid));
+    apply_rm_result(&mut rep, &rm);
+    rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    rep
+}
+
+fn apply_rm_result(rep: &mut FindReport, rm: &RmResult) {
+    rep.rm_checked = rm.error.is_none();
+    rep.rm_hits = rm.hits.len();
+    rep.rm_ms = rm.ms;
+    rep.rm_error = rm.error.clone();
+    let mut rm_seen = HashSet::new();
+    for hit in &rm.hits {
+        if !rm_seen.insert(hit.pid) {
+            continue;
+        }
+        if let Some(existing) = rep.holders.iter_mut().find(|h| h.pid == hit.pid) {
+            existing.source = HolderSource::Both;
+            if existing.process == "?" && hit.process != "?" {
+                existing.process = hit.process.clone();
+            }
+        } else {
+            let description = if !hit.service.is_empty() {
+                format!("Restart Manager：服务 {}（无 File 句柄）", hit.service)
+            } else if hit.application_type == 4 {
+                "Restart Manager：Explorer 窗口（无 File 句柄可扫）".to_string()
+            } else {
+                "Restart Manager：运行中的程序或已加载模块（无 File 句柄可扫）".to_string()
+            };
+            rep.holders.push(Holder {
+                pid: hit.pid,
+                process: hit.process.clone(),
+                handle: 0,
+                access: 0,
+                object_name: description,
+                source: HolderSource::RestartManager,
+            });
+        }
+    }
+}
+
+/// 只跑通道 A（Restart Manager）：GUI 用它在深扫子进程启动后先快速展示运行中的 exe /
+/// 已加载模块；最终仍由完整深扫结果覆盖/合并。目录或 RM 不支持时返回空。
+pub fn find_holders_restart_manager(target: &str) -> FindReport {
+    let start = Instant::now();
+    let mut rep = FindReport { target: target.to_string(), ..Default::default() };
+    let canon = std::fs::canonicalize(target)
+        .map(|x| x.to_string_lossy().trim_start_matches("\\\\?\\").to_string())
+        .unwrap_or_else(|_| target.to_string());
+    rep.target = canon.clone();
+    match target_file_id(&canon) {
+        Ok(id) => rep.file_id = id.describe(),
+        Err(e) => {
+            rep.error = Some(e);
+            rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            return rep;
+        }
+    }
+    let rm = restart_manager(&canon);
+    apply_rm_result(&mut rep, &rm);
+    rep.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     rep
 }
 
@@ -641,6 +887,7 @@ fn scan_into(
                 handle: e.HandleValue,
                 access: e.GrantedAccess,
                 object_name: obj,
+                source: HolderSource::Handle,
             });
         }
         unsafe { CloseHandle(dup) };
@@ -735,7 +982,20 @@ pub fn find_holders_subprocess(path: &str, cancel: &AtomicBool, on_progress: &mu
                 let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let object_name = it.next().unwrap_or("").to_string();
-                rep.holders.push(Holder { pid, process, handle, access, object_name });
+                let source = HolderSource::parse(it.next().unwrap_or("handle").trim());
+                rep.holders.push(Holder { pid, process, handle, access, object_name, source });
+            }
+            Some("OPENFAIL") => {
+                let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let name = it.next().unwrap_or("").to_string();
+                rep.open_failed_pids.push((pid, name));
+            }
+            Some("RMCHECK") => {
+                rep.rm_checked = it.next().unwrap_or("0") == "1";
+                rep.rm_hits = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                rep.rm_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let err = it.next().unwrap_or("");
+                if !err.is_empty() { rep.rm_error = Some(err.to_string()); }
             }
             Some("TIMEOUT") => {
                 let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -867,36 +1127,39 @@ pub fn run_scan_worker(path: &str) {
 
 pub fn wire_text(rep: &FindReport) -> String {
     let mut out = String::new();
-    out.push_str(&format!("TARGET	{}
-", rep.target));
-    out.push_str(&format!("FILEID	{}
-", rep.file_id));
+    out.push_str(&format!("TARGET\t{}\n", rep.target));
+    out.push_str(&format!("FILEID\t{}\n", rep.file_id));
     if let Some(e) = &rep.error {
-        out.push_str(&format!("ERROR	{}
-", e.replace('\t', " ").replace('\n', " ")));
+        out.push_str(&format!("ERROR\t{}\n", e.replace('\t', " ").replace('\n', " ")));
     }
     for h in &rep.holders {
         out.push_str(&format!(
-            "HOLDER	{}	{}	{:#x}	{:#x}	{}
-",
+            "HOLDER\t{}\t{}\t{:#x}\t{:#x}\t{}\t{}\n",
             h.pid,
             h.process.replace('\t', " "),
             h.handle,
             h.access,
-            h.object_name.replace('\t', " ")
+            h.object_name.replace('\t', " "),
+            h.source.as_str()
         ));
     }
     for (pid, name, handle, access) in &rep.timeout_samples {
-        out.push_str(&format!("TIMEOUT	{}	{}	{:#x}	{:#x}
-", pid, name.replace('\t', " "), handle, access));
+        out.push_str(&format!("TIMEOUT\t{}\t{}\t{:#x}\t{:#x}\n", pid, name.replace('\t', " "), handle, access));
     }
     for (pid, name) in &rep.open_failed_pids {
-        out.push_str(&format!("OPENFAIL	{}	{}
-", pid, name.replace('\t', " ")));
+        out.push_str(&format!("OPENFAIL\t{}\t{}\n", pid, name.replace('\t', " ")));
+    }
+    if rep.rm_checked || rep.rm_hits > 0 || rep.rm_error.is_some() {
+        out.push_str(&format!(
+            "RMCHECK\t{}\t{}\t{:.3}\t{}\n",
+            if rep.rm_checked { 1 } else { 0 },
+            rep.rm_hits,
+            rep.rm_ms,
+            rep.rm_error.as_deref().unwrap_or("").replace('\t', " ").replace('\n', " ")
+        ));
     }
     out.push_str(&format!(
-        "STATS	{}	{}	{}	{}	{}	{}	{}	{:.3}
-",
+        "STATS\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\n",
         rep.candidates,
         rep.holders.len(),
         rep.open_failed,
@@ -923,7 +1186,8 @@ pub fn parse_wire_text(text: &str) -> FindReport {
                 let handle = it.next().and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let access = it.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
                 let object_name = it.next().unwrap_or("").to_string();
-                rep.holders.push(Holder { pid, process, handle, access, object_name });
+                let source = HolderSource::parse(it.next().unwrap_or("handle").trim());
+                rep.holders.push(Holder { pid, process, handle, access, object_name, source });
             }
             Some("TIMEOUT") => {
                 let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -936,6 +1200,13 @@ pub fn parse_wire_text(text: &str) -> FindReport {
                 let pid = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let name = it.next().unwrap_or("").to_string();
                 rep.open_failed_pids.push((pid, name));
+            }
+            Some("RMCHECK") => {
+                rep.rm_checked = it.next().unwrap_or("0") == "1";
+                rep.rm_hits = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                rep.rm_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let err = it.next().unwrap_or("");
+                if !err.is_empty() { rep.rm_error = Some(err.to_string()); }
             }
             Some("STATS") => {
                 let mut n = || it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -958,4 +1229,69 @@ pub fn parse_wire_text(text: &str) -> FindReport {
 pub fn write_wire_file(rep: &FindReport, path: &str) -> std::io::Result<()> {
     let head = format!("ELEVATED\t{}\n", if crate::elevate::is_elevated() { 1 } else { 0 });
     crate::elevate::write_result_file(path, &(head + &wire_text(rep)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn holder(pid: u32, source: HolderSource) -> Holder {
+        Holder {
+            pid,
+            process: "sample.exe".into(),
+            handle: if source == HolderSource::RestartManager { 0 } else { 0x40 },
+            access: if source == HolderSource::RestartManager { 0 } else { 0x12019f },
+            object_name: "obj".into(),
+            source,
+        }
+    }
+
+    #[test]
+    fn wire_roundtrip_preserves_sources_and_restart_manager_metadata() {
+        let rep = FindReport {
+            target: r"D:\tmp\a.txt".into(),
+            file_id: "vol=1 id=2".into(),
+            holders: vec![
+                holder(10, HolderSource::Handle),
+                holder(20, HolderSource::RestartManager),
+                holder(30, HolderSource::Both),
+            ],
+            open_failed_pids: vec![(99, "protected.exe".into())],
+            rm_checked: true,
+            rm_hits: 2,
+            rm_ms: 345.678,
+            ..Default::default()
+        };
+        let text = wire_text(&rep);
+        let back = parse_wire_text(&text);
+        assert_eq!(back.holders.len(), 3);
+        assert_eq!(back.holders[0].source, HolderSource::Handle);
+        assert_eq!(back.holders[1].source, HolderSource::RestartManager);
+        assert_eq!(back.holders[2].source, HolderSource::Both);
+        assert_eq!(back.holders[2].handle, 0x40);
+        assert_eq!(back.open_failed_pids, vec![(99, "protected.exe".into())]);
+        assert!(back.rm_checked);
+        assert_eq!(back.rm_hits, 2);
+        assert!((back.rm_ms - 345.678).abs() < 0.01);
+        assert_eq!(back.error, None);
+        // Old workers without the source column still parse as handle-scan holders.
+        let legacy = "TARGET\ta\nFILEID\tid\nHOLDER\t7\tpwsh.exe\t0x10\t0x120089\tobj\nSTATS\t1\t1\t0\t0\t0\t0\t0\t1.0\n";
+        let old = parse_wire_text(legacy);
+        assert_eq!(old.holders.len(), 1);
+        assert_eq!(old.holders[0].source, HolderSource::Handle);
+        assert!(!old.rm_checked);
+    }
+
+    #[test]
+    fn restart_manager_reports_current_test_exe() {
+        let exe = std::env::current_exe().unwrap();
+        let result = restart_manager(&exe.to_string_lossy());
+        assert!(result.error.is_none(), "Restart Manager error: {:?}", result.error);
+        let me = std::process::id();
+        assert!(
+            result.hits.iter().any(|h| h.pid == me),
+            "Restart Manager did not report current test process {me}: {:?}",
+            result.hits
+        );
+    }
 }

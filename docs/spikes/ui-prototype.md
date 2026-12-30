@@ -339,3 +339,14 @@ whodunit --usb-scan D     （无明显可移动盘，拿 D: 验证机制）
 - **CLI**：新增 `whodunit --probe`，输出首帧探针明细、会话数与后台 capture 耗时/明细（便于回归和性能对比）。
 - 说明：首帧 10 ms 是本机暖机后多次实测；冷启动或系统忙时可能高几十毫秒，仍远低于 300 ms 预算。
 
+---
+
+## 17. M1 补回 Restart Manager：运行中 exe 不再漏报（2026-12-30）
+
+- **问题**：旧版产品只跑了句柄深扫（通道 B），漏接了已验证的 Restart Manager（通道 A）。把 released `whodunit.exe` 复制到 `spikes/tmp/running-whodunit.exe` 并启动后，对它 `--scan` 返回“占用者（无）”，耗时约 7.2 s —— 运行中的程序明明无法被覆盖/删除。
+- **修复**：`crates/core/src/handles.rs` 新增 `restart_manager()`（动态加载 `rstrtmgr.dll`），`find_holders_progress()` 先跑 RM 再跑深扫；`Holder` 新增 `source: HolderSource`（`handle` / `rm` / `both`），命令行和 GUI 表格显示来源；RM-only 行的句柄/访问掩码显示 `-`。线协议新增 source 列与 `RMCHECK` 元数据行，旧格式兼容。
+- **GUI 快路径**：后台线程先用 `find_holders_restart_manager()`，有命中的话约 0.4 s 就发 `ScanEvent::Partial`；此时深扫子进程仍在跑（截图里进度 1.7 s、尚未完成），界面已经显示目标/FileId 与 RM 占用行；深扫完成后再用完整结果覆盖。取消/超时/失败时保留已展示的 RM 真实命中，不用空失败报告覆盖（单测覆盖）。
+- **实测对照**（非管理员）：运行中的副本 → `source=rm`，命中其 PID（RM 约 384 ms）；S1 写锁与 S2 只读打开 → `source=both`，保留深扫句柄与 access；S3 目录锁 → RM 不支持目录，深扫仍以 `source=handle` 命中。完整 CLI 输出与 harness 详见 `docs/spikes/handle-scan.md` §3.6。
+- **单测**：`restart_manager_reports_current_test_exe`、`wire_roundtrip_preserves_sources_and_restart_manager_metadata`、`cancelled_deep_scan_keeps_restart_manager_partial`。
+- 顺带修复：子进程行协议解析器漏解 `OPENFAIL`，现在 GUI/CLI 能拿到打不开进程的示例名单。
+

@@ -36,6 +36,8 @@ enum ElevMsg {
 #[derive(Clone, Debug)]
 enum ScanEvent {
     Progress(u64, usize, usize),
+    /// Restart Manager 先给出的快速结果：深扫仍在进行，界面可先展示。
+    Partial(u64, FindReport),
     Done(u64, FindReport),
 }
 
@@ -197,6 +199,15 @@ impl Whodunit {
         self.scan_cancel = Some(cancel.clone());
         let tx = self.scan_tx.clone();
         std::thread::spawn(move || {
+            // 通道 A（Restart Manager）先跑：约 0.4 s 内给出运行中的 exe / 已加载模块，
+            // 让界面在 7 s 深扫还没结束前就有答案；随后深扫结果会完整覆盖/合并。
+            if !target.starts_with("vol:") && !cancel.load(Ordering::SeqCst) {
+                let fast = handles::find_holders_restart_manager(&target);
+                if !fast.holders.is_empty() && !cancel.load(Ordering::SeqCst) {
+                    let _ = tx.send(ScanEvent::Partial(generation, fast));
+                    waker.wake();
+                }
+            }
             let mut last_wake = Instant::now();
             let rep = handles::find_holders_subprocess(&target, &cancel, &mut |done, total| {
                 let _ = tx.send(ScanEvent::Progress(generation, done, total));
@@ -282,7 +293,29 @@ impl Whodunit {
                 ScanEvent::Progress(generation, done, total) if generation == self.scan_generation => {
                     self.scan_progress = (done, total);
                 }
-                ScanEvent::Done(generation, rep) if generation == self.scan_generation => {
+                ScanEvent::Partial(generation, rep) if generation == self.scan_generation => {
+                    if self.scan_pending {
+                        self.scan_report = Some(rep);
+                    }
+                }
+                ScanEvent::Done(generation, mut rep) if generation == self.scan_generation => {
+                    // 如果深扫被取消/超时/失败，保留 Restart Manager 已经给出的真实命中，
+                    // 不要用一份空的失败报告覆盖用户已经看到的答案。
+                    if rep.holders.is_empty() && rep.error.is_some() {
+                        if let Some(prev) = self.scan_report.take() {
+                            if !prev.holders.is_empty() || prev.rm_checked {
+                                rep.holders = prev.holders;
+                                if rep.file_id.is_empty() {
+                                    rep.file_id = prev.file_id;
+                                }
+                                rep.target = prev.target;
+                                rep.rm_checked = prev.rm_checked;
+                                rep.rm_hits = prev.rm_hits;
+                                rep.rm_ms = prev.rm_ms;
+                                rep.rm_error = prev.rm_error;
+                            }
+                        }
+                    }
                     self.scan_report = Some(rep);
                     self.scan_pending = false;
                     self.scan_cancel = None;
@@ -589,20 +622,40 @@ impl App for Whodunit {
                                     ui.container(Style::row().gap(12).items_center().w_fill()).children(|ui| {
                                         ui.text(format!("{}", h.pid)).mono();
                                         ui.text(h.process.clone()).font_medium();
-                                        ui.text(hex(h.handle)).text_sm().mono();
-                                        ui.text(format!("{:#x}", h.access)).text_sm().mono();
-                                        ui.text(h.object_name.clone()).text_sm().mono();
+                                        if h.source == handles::HolderSource::RestartManager {
+                                            ui.text("-").text_sm().muted();
+                                            ui.text("-").text_sm().muted();
+                                        } else {
+                                            ui.text(hex(h.handle)).text_sm().mono();
+                                            ui.text(format!("{:#x}", h.access)).text_sm().mono();
+                                        }
+                                        let obj = if h.source == handles::HolderSource::Both {
+                                            format!("{}  · Restart Manager 也命中", h.object_name)
+                                        } else {
+                                            h.object_name.clone()
+                                        };
+                                        ui.text(obj).text_sm().mono();
                                     });
                                 });
                             }
                         }
                         ui.text(format!(
-                            "候选 File 句柄 {} · 命中 {} · 打不开的进程 {} · 复制失败 {} · 深扫超时 {}（熔断 {} 个 PID，跳过 {} 句柄）· 耗时 {:.0} ms",
+                            "候选 File 句柄 {} · 占用者 {} · 打不开的进程 {} · 复制失败 {} · 深扫超时 {}（熔断 {} 个 PID，跳过 {} 句柄）· 总耗时 {:.0} ms",
                             rep.candidates, rep.holders.len(), rep.open_failed, rep.dup_failed, rep.timeouts,
                             rep.circuit_pids, rep.circuit_skipped, rep.elapsed_ms
                         ))
                         .text_sm()
                         .muted();
+                        if rep.rm_checked {
+                            ui.text(format!(
+                                "Restart Manager：{} 个进程（{:.0} ms）—— 可报出运行中的 exe / 已加载模块，已与句柄深扫合并去重。",
+                                rep.rm_hits, rep.rm_ms
+                            ))
+                            .text_sm()
+                            .muted();
+                        } else if let Some(e) = &rep.rm_error {
+                            ui.text(format!("Restart Manager：{e}")).text_sm().muted();
+                        }
                         if rep.open_failed > 0 {
                             let who: Vec<String> = rep.open_failed_pids.iter().take(8).map(|(pid, name)| format!("{name}(PID {pid})")).collect();
                             ui.text(format!(
@@ -1013,13 +1066,25 @@ fn print_report(rep: &FindReport) {
         println!("占用者 : （无）");
     } else {
         println!("占用者 :");
-        println!("  {:<7} {:<24} {:<10} {:<10} {}", "PID", "Process", "Handle", "Access", "ObjectName");
+        println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {}", "PID", "Process", "Handle", "Access", "Source", "ObjectName");
         for h in &rep.holders {
-            println!("  {:<7} {:<24} {:<10} {:<10} {}", h.pid, h.process, hex(h.handle), format!("{:#x}", h.access), h.object_name);
+            let source = match h.source {
+                handles::HolderSource::Handle => "handle",
+                handles::HolderSource::RestartManager => "rm",
+                handles::HolderSource::Both => "both",
+            };
+            let handle = if h.source == handles::HolderSource::RestartManager { "-".to_string() } else { hex(h.handle) };
+            let access = if h.source == handles::HolderSource::RestartManager { "-".to_string() } else { format!("{:#x}", h.access) };
+            println!("  {:<7} {:<24} {:<10} {:<10} {:<6} {}", h.pid, h.process, handle, access, source, h.object_name);
         }
     }
+    if rep.rm_checked {
+        println!("RM     : 命中 {} 个进程（{:.0} ms，已与句柄深扫合并去重）", rep.rm_hits, rep.rm_ms);
+    } else if let Some(e) = &rep.rm_error {
+        println!("RM     : {e}");
+    }
     println!(
-        "统计   : 候选 {} · 命中 {} · 打不开 {} · 复制失败 {} · 超时 {} · 熔断 {} 个 PID / 跳过 {} 句柄 · {:.0} ms",
+        "统计   : 候选 {} · 占用者 {} · 打不开 {} · 复制失败 {} · 超时 {} · 熔断 {} 个 PID / 跳过 {} 句柄 · {:.0} ms",
         rep.candidates, rep.holders.len(), rep.open_failed, rep.dup_failed, rep.timeouts,
         rep.circuit_pids, rep.circuit_skipped, rep.elapsed_ms
     );
@@ -1067,6 +1132,49 @@ mod tests {
             instance_id: "sample-session".into(),
             system_sounds: false,
         }
+    }
+
+    #[test]
+    fn cancelled_deep_scan_keeps_restart_manager_partial() {
+        let mut app = Whodunit::default();
+        app.scan_generation = 7;
+        app.scan_pending = true;
+        let partial = FindReport {
+            target: "D:/tmp/running.exe".into(),
+            file_id: "id=1".into(),
+            holders: vec![handles::Holder {
+                pid: 123,
+                process: "running.exe".into(),
+                handle: 0,
+                access: 0,
+                object_name: "Restart Manager".into(),
+                source: handles::HolderSource::RestartManager,
+            }],
+            rm_checked: true,
+            rm_hits: 1,
+            rm_ms: 300.0,
+            ..Default::default()
+        };
+        app.scan_tx.send(ScanEvent::Partial(7, partial)).unwrap();
+        app.drain_scan();
+        assert!(app.scan_pending);
+        assert_eq!(app.scan_report.as_ref().unwrap().holders.len(), 1);
+
+        let cancelled = FindReport {
+            target: "D:/tmp/running.exe".into(),
+            error: Some("已取消".into()),
+            cancelled: true,
+            ..Default::default()
+        };
+        app.scan_tx.send(ScanEvent::Done(7, cancelled)).unwrap();
+        app.drain_scan();
+        assert!(!app.scan_pending);
+        let rep = app.scan_report.as_ref().unwrap();
+        assert!(rep.cancelled);
+        assert_eq!(rep.holders.len(), 1);
+        assert_eq!(rep.holders[0].source, handles::HolderSource::RestartManager);
+        assert_eq!(rep.file_id, "id=1");
+        assert!(rep.rm_checked);
     }
 
     #[test]
