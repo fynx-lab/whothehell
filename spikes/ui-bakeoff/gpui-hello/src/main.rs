@@ -5,11 +5,11 @@ use gpui::{
 };
 use gpui_platform::application;
 
-struct WhodunitProbe {
+struct WhothehellProbe {
     count: usize,
 }
 
-impl Render for WhodunitProbe {
+impl Render for WhothehellProbe {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -19,7 +19,7 @@ impl Render for WhodunitProbe {
             .bg(rgb(0x1f1f23))
             .size_full()
             .text_color(rgb(0xffffff))
-            .child(format!("Whodunit UI bakeoff — gpui — clicked {} times", self.count))
+            .child(format!("Whothehell UI bakeoff — gpui — clicked {} times", self.count))
             .child(
                 div()
                     .flex()
@@ -39,7 +39,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| WhodunitProbe { count: 0 }),
+            |_, cx| cx.new(|_| WhothehellProbe { count: 0 }),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

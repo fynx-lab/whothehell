@@ -10,7 +10,7 @@ param(
 
 Add-Type -AssemblyName System.Media
 
-$wav = if ($WavPath) { $WavPath } else { Join-Path $env:TEMP 'whodunit-spike-sine.wav' }
+$wav = if ($WavPath) { $WavPath } else { Join-Path $env:TEMP 'whothehell-spike-sine.wav' }
 if (-not (Test-Path $wav)) {
     $rate = 44100
     $secs = 3

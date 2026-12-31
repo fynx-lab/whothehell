@@ -1,4 +1,4 @@
-//! Spike A — 句柄深扫验证程序（Whodunit Phase 0）
+//! Spike A — 句柄深扫验证程序（Whothehell Phase 0）
 //!
 //! 子命令：
 //!   types                       打印 ObjectTypeIndex → 类型名映射（校验结构体布局/索引可用）

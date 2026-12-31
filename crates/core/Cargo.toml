@@ -1,9 +1,9 @@
 [package]
-name = "whodunit-core"
+name = "whothehell-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Whodunit 的 UI 无关探测层（句柄 / 电源 / 音频），只依赖 Win32 官方接口"
+description = "Whothehell 的 UI 无关探测层（句柄 / 电源 / 音频），只依赖 Win32 官方接口"
 
 [dependencies]
 windows = { version = "0.62", features = [

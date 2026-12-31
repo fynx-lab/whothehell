@@ -1,4 +1,4 @@
-﻿# Whodunit — Win10 19045 基线测试套件（一键跑完，产出报告文件）
+﻿# Whothehell — Win10 19045 基线测试套件（一键跑完，产出报告文件）
 # 用法（在 Win10 机器上，普通 PowerShell 即可；想跑提权项就用“以管理员身份运行”）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\run-baseline.ps1
 # 结果写到脚本同目录的 win10-baseline-<时间>.txt，把它发回即可。
@@ -58,8 +58,8 @@ Run (Join-Path $bin 'handlescan.exe') @('types')
 # ---------------------------------------------------------------- 2. 通道 A/B 对照
 Section "2. 通道 A(RM) / 通道 B(句柄表) 对照：写锁 / 只读 / 目录"
 $sdir = $tmp
-Set-Content -Path (Join-Path $sdir 's1.txt') -Value 'whodunit baseline sample'
-Set-Content -Path (Join-Path $sdir 's2.txt') -Value 'whodunit baseline sample'
+Set-Content -Path (Join-Path $sdir 's1.txt') -Value 'whothehell baseline sample'
+Set-Content -Path (Join-Path $sdir 's2.txt') -Value 'whothehell baseline sample'
 $dirlock = Join-Path $sdir 'dirlock'
 Remove-Item -Recurse -Force $dirlock -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $dirlock | Out-Null

@@ -512,7 +512,7 @@ impl Probe {
         let (job_tx, job_rx) = mpsc::sync_channel::<(SendHandle, u8)>(0);
         let (res_tx, res_rx) = mpsc::channel::<ProbeResult>();
         let jh = std::thread::Builder::new()
-            .name("whodunit-handle-probe".into())
+            .name("whothehell-handle-probe".into())
             .spawn(move || {
                 while let Ok((SendHandle(h), flags)) = job_rx.recv() {
                     let mut res = ProbeResult::default();

@@ -1,4 +1,4 @@
-//! Whodunit UI 原型（CPUI，Q3 已拍板；Q5「打开即自动初检」）。
+//! Whothehell UI 原型（CPUI，Q3 已拍板；Q5「打开即自动初检」）。
 //!
 //! 第一帧之前同步跑一遍**输出侧廉价探针**（约 10 ms），所以窗口一出现就有答案；
 //! 麦克风（capture）会话随后在独立后台线程探测并补进界面，不阻塞首帧。
@@ -17,14 +17,14 @@ use std::time::{Duration, Instant};
 
 use cpui::{App, AppControl, Options, Style, Ui, Waker};
 
-use whodunit_core::audio::{self, Session};
-use whodunit_core::gpu;
-use whodunit_core::handles::{self, FindReport};
-use whodunit_core::ports::{self, PortEntry};
-use whodunit_core::elevate;
-use whodunit_core::power::{self, PowerReport};
-use whodunit_core::usb;
-use whodunit_core::probe::{capture_check, quick_check, CaptureCheck, QuickCheck, BUDGET_MS};
+use whothehell_core::audio::{self, Session};
+use whothehell_core::gpu;
+use whothehell_core::handles::{self, FindReport};
+use whothehell_core::ports::{self, PortEntry};
+use whothehell_core::elevate;
+use whothehell_core::power::{self, PowerReport};
+use whothehell_core::usb;
+use whothehell_core::probe::{capture_check, quick_check, CaptureCheck, QuickCheck, BUDGET_MS};
 
 #[derive(Clone, Debug)]
 enum ElevMsg {
@@ -41,7 +41,7 @@ enum ScanEvent {
     Done(u64, FindReport),
 }
 
-struct Whodunit {
+struct Whothehell {
     check: Option<QuickCheck>,
     /// 首帧前那次初检的耗时（“打开即初检”的招牌数字）
     initial_ms: f64,
@@ -65,7 +65,7 @@ struct Whodunit {
     scan_progress: (usize, usize),
     scan_cancel: Option<Arc<AtomicBool>>,
     scan_generation: u64,
-    /// 命令行传入的初始扫描目标（`whodunit.exe <path>`）
+    /// 命令行传入的初始扫描目标（`whothehell.exe <path>`）
     initial_scan_target: Option<String>,
     initial_scan_started: bool,
 
@@ -101,11 +101,11 @@ struct Whodunit {
     elev_rx: Receiver<ElevMsg>,
 }
 
-impl Default for Whodunit {
+impl Default for Whothehell {
     fn default() -> Self {
         let (scan_tx, scan_rx) = channel();
         let (elev_tx, elev_rx) = channel();
-        Whodunit {
+        Whothehell {
             check: None,
             initial_ms: 0.0,
             rx: None,
@@ -150,7 +150,7 @@ impl Default for Whodunit {
     }
 }
 
-impl Whodunit {
+impl Whothehell {
     fn refresh_volumes(&mut self, waker: Waker) {
         if self.volume_loading {
             return;
@@ -183,7 +183,7 @@ impl Whodunit {
         self.check = Some(c);
     }
 
-    /// 启动一次句柄深扫：**子进程隔离**（plan D5）—— 跑 whodunit.exe --scan-worker <path>，
+    /// 启动一次句柄深扫：**子进程隔离**（plan D5）—— 跑 whothehell.exe --scan-worker <path>，
     /// 可取消（kill 子进程）、带进度、崩溃不传染。后台线程读子进程输出并通过 Waker 唤醒重绘。
     fn start_scan(&mut self, target: String, waker: Waker) {
         self.cancel_scan();
@@ -389,7 +389,7 @@ fn holder_groups(rep: &FindReport) -> Vec<(&'static str, Vec<&handles::Holder>)>
     out
 }
 
-impl App for Whodunit {
+impl App for Whothehell {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // ---- 1) 打开即自动初检：第一帧之前同步跑完（预算 300 ms）----
         if self.check.is_none() {
@@ -538,7 +538,7 @@ impl App for Whodunit {
         ui.container(Style::column().p(20).gap(14).w_fill()).children(|ui| {
             // 顶栏
             ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
-                ui.heading("Whodunit · 谁干的");
+                ui.heading("Whothehell · 谁干的");
                 ui.badge(format!("初检 {:.1} ms", self.initial_ms));
                 if over_budget {
                     ui.badge(format!("超预算 >{:.0} ms", BUDGET_MS));
@@ -1236,7 +1236,7 @@ mod tests {
 
     #[test]
     fn previous_scan_cannot_replace_current_result() {
-        let mut app = Whodunit::default();
+        let mut app = Whothehell::default();
         app.scan_generation = 2;
         app.scan_pending = true;
         app.scan_tx.send(ScanEvent::Done(1, FindReport { target: "old".into(), ..Default::default() })).unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
 
     #[test]
     fn stale_elevated_result_cannot_replace_new_path() {
-        let mut app = Whodunit::default();
+        let mut app = Whothehell::default();
         app.scan_generation = 4;
         app.elevate_pending = Some("scan".into());
         app.elev_tx.send(ElevMsg::Scan(3, FindReport { target: "previous".into(), ..Default::default() })).unwrap();
@@ -1276,7 +1276,7 @@ mod tests {
 
     #[test]
     fn cancelled_deep_scan_keeps_restart_manager_partial() {
-        let mut app = Whodunit::default();
+        let mut app = Whothehell::default();
         app.scan_generation = 7;
         app.scan_pending = true;
         let partial = FindReport {
@@ -1378,7 +1378,7 @@ fn main() -> Result<(), cpui::Error> {
             let arg = args.get(2).cloned().unwrap_or_default();
             let out = args.get(3).cloned().unwrap_or_default();
             if out.is_empty() {
-                eprintln!("用法：whodunit --elevated-worker <scan|power> <arg> <outfile>");
+                eprintln!("用法：whothehell --elevated-worker <scan|power> <arg> <outfile>");
                 return Ok(());
             }
             // 提权 worker 自己启用 SeDebugPrivilege（ShellExecuteW runas 的 token 里它是“已禁用”的，
@@ -1434,7 +1434,7 @@ fn main() -> Result<(), cpui::Error> {
                     Err(e) => println!("{e}"),
                 }
             } else {
-                eprintln!("用法：whodunit --elevated-scan <path>");
+                eprintln!("用法：whothehell --elevated-scan <path>");
             }
             return Ok(());
         }
@@ -1532,7 +1532,7 @@ fn main() -> Result<(), cpui::Error> {
                     Err(e) => eprintln!("查询失败：{e}"),
                 }
             } else {
-                eprintln!("用法：whodunit --eject-info <盘符，如 F>");
+                eprintln!("用法：whothehell --eject-info <盘符，如 F>");
             }
             return Ok(());
         }
@@ -1548,7 +1548,7 @@ fn main() -> Result<(), cpui::Error> {
                     }
                 }
             } else {
-                eprintln!("用法：whodunit --eject <盘符，如 F>");
+                eprintln!("用法：whothehell --eject <盘符，如 F>");
             }
             return Ok(());
         }
@@ -1585,7 +1585,7 @@ fn main() -> Result<(), cpui::Error> {
                     }
                 }
             } else {
-                eprintln!("用法：whodunit --usb-scan <盘符，如 E 或 E:>");
+                eprintln!("用法：whothehell --usb-scan <盘符，如 E 或 E:>");
             }
             return Ok(());
         }
@@ -1610,7 +1610,7 @@ fn main() -> Result<(), cpui::Error> {
                 });
                 print_report(&rep);
             } else {
-                eprintln!("用法：whodunit --scan <path> [--cancel-ms N]");
+                eprintln!("用法：whothehell --scan <path> [--cancel-ms N]");
             }
             return Ok(());
         }
@@ -1642,7 +1642,7 @@ fn main() -> Result<(), cpui::Error> {
                     }
                 }
             } else {
-                eprintln!("用法：whodunit --ports <port>");
+                eprintln!("用法：whothehell --ports <port>");
             }
             return Ok(());
         }
@@ -1733,13 +1733,13 @@ fn main() -> Result<(), cpui::Error> {
         break;
     }
     let options = Options {
-        title: "Whodunit · 谁干的".into(),
+        title: "Whothehell · 谁干的".into(),
         size: (860.0, 760.0),
         min_size: Some((640.0, 420.0)),
         centered: true,
         ..Options::default()
     };
-    let mut app = Whodunit::default();
+    let mut app = Whothehell::default();
     app.initial_scan_target = initial_target;
     if let Some(pos) = args.iter().position(|a| a == "--port") {
         app.initial_port = args.get(pos + 1).and_then(|v| v.parse().ok());

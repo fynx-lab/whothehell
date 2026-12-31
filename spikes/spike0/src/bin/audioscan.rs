@@ -1,4 +1,4 @@
-//! Spike D — 音频会话（M5「谁在发声」）验证程序（Whodunit Phase 0）
+//! Spike D — 音频会话（M5「谁在发声」）验证程序（Whothehell Phase 0）
 //!
 //! 子命令：
 //!   devices                     枚举所有 render / capture 端点（含状态、是否默认）

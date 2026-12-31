@@ -1,4 +1,4 @@
-//! Spike B — 电源四件套验证程序（Whodunit Phase 0）
+//! Spike B — 电源四件套验证程序（Whothehell Phase 0）
 //!
 //! 三个未公开 `NtPowerInformation` 信息类 + 一个公开语义类，全部走 phnt `ntpoapi.h` 的定义：
 //!   - `LastWakeTime`(14)         out: ULONGLONG（InterruptTime，100ns）

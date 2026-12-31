@@ -20,7 +20,7 @@ if not b.startswith(b'\xef\xbb\xbf'):
     open(f,'wb').write(b'\xef\xbb\xbf'+b); print('BOM +', sys.argv[1])
 PY
 
-"$PS" -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','D:\\Side\\whodunit\\spikes\\samples\\$SCRIPT' -WindowStyle Hidden" 2>&1 | tr -d '\r'
+"$PS" -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','D:\\Side\\whothehell\\spikes\\samples\\$SCRIPT' -WindowStyle Hidden" 2>&1 | tr -d '\r'
 
 i=0
 while [ "$i" -lt "$WAIT" ]; do

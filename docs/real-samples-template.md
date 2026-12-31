@@ -1,34 +1,36 @@
-# 真实用户样本收集表（5 个真人，目标命中率 ≥ 90%）
+# Real-user sample collection (five humans, target hit rate ≥ 90%)
 
-> 用法：把下面「给对方的说明」整段发给那人；他回你后，把内容填进表格（或让他直接填表）。
-> 收回来的东西放进 `docs/spikes/real-samples/`（或直接贴给 agent 让它加进样本库）。
-> 为什么要真人：Phase 0 剩余的唯一硬验收是「5 个真实用户样本，命中率 ≥ 90%」；脚本造的样本
-> （s01–s10）只能覆盖我们想得到的形态，真人遇到的往往是意外的（杀软、同步盘、缩略图、U 盘、编译器等）。
-
----
-
-## 给对方的说明（可直接复制的模板）
-
-```
-你最近有没有遇到「文件/文件夹删不掉、改不了名、U 盘拔不出、端口起不来」的情况？
-
-我在做一个 Windows 小工具（Whodunit / 谁干的），打开 3 秒告诉你「谁占着 + 为什么 + 怎么处理」，
-零常驻、零联网、开源。现在需要 5 个真实案例来验证准不准 —— 占你 5 分钟：
-
-1. 你当时是什么场景？（文件删不掉 / U 盘拔不出 / 端口被占 / 其他）
-2. 那是个什么路径？文件还是文件夹？在本地盘 / U 盘 / 网络盘 / 同步盘？
-3. 系统报了什么错？（原话或截图）
-4. 现在还能复现吗？能的话现场演示一下（不用给我看内容，只看报错）
-5. 你现在是普通账号还是管理员？Win10 还是 Win11？
-
-（如果愿意，我可以远程看你复现并当场跑工具对照；不采集任何文件内容。）
-```
+> Usage: send the “Message to the participant” section below to a real user. When they reply, fill in one row of the table (or let them fill it directly).
+> Store collected records in `docs/spikes/real-samples/` or paste them into an issue/agent session for the sample library.
+> Why real users: the remaining Phase 0 hard acceptance item is **five real-user samples with ≥90% hit rate**. Scripted samples (`s01`–`s10`) only cover cases we anticipated; real users hit antivirus, sync clients, thumbnails, USB drives, compilers, and other surprises.
 
 ---
 
-## 记录表（每人一行）
+## Message to the participant (copy/paste template)
 
-| 编号 | 场景 | 路径类型 | 系统报错原文 | 能否复现 | Win 版本 | 是否管理员 | 是否允许远程看 | 工具是否命中 | 备注 |
+```
+Have you recently hit a situation where a file/folder could not be deleted or renamed,
+a USB drive could not be ejected, or a port could not be started?
+
+I am building a small Windows diagnostic tool (Whothehell) that should answer
+"who is holding it + why + what to do" in about 3 seconds. It has no background service,
+no network access, and is open source. I need five real cases to check accuracy — this takes
+about 5 minutes:
+
+1. What happened? (file could not be deleted / USB could not be ejected / port occupied / other)
+2. What path was involved? File or folder? Local disk / USB / network share / sync folder?
+3. What error did Windows show? (exact wording or a screenshot)
+4. Can you still reproduce it? If yes, demonstrate it (I do not need file contents, only the error)
+5. Are you using a normal account or an administrator account? Windows 10 or Windows 11?
+
+(If you agree, I can watch you reproduce it and run the tool side by side; no file contents are collected.)
+```
+
+---
+
+## Record table (one row per participant)
+
+| ID | Scenario | Path type | Exact Windows error | Reproducible | Windows version | Admin? | Remote session allowed | Tool hit? | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | U1 |  |  |  |  |  |  |  |  |  |
 | U2 |  |  |  |  |  |  |  |  |  |
@@ -36,20 +38,20 @@
 | U4 |  |  |  |  |  |  |  |  |  |
 | U5 |  |  |  |  |  |  |  |  |  |
 
-字段说明：
-- **场景**：文件删不掉 / 文件夹删不掉 / U 盘拔不出 / 端口起不来 / 其他
-- **路径类型**：本地盘 / U 盘 / 网络共享 / 同步盘（OneDrive、坚果云…）/ WSL
-- **工具是否命中**：用 `whodunit.exe <路径>`（或 GUI 拖入）跑一遍，报出的占用者里有没有真正的元凶
-- **建议至少 2 位是非开发者**（plan 的要求）
+Field notes:
 
-跑工具的最短路径：
+- **Scenario**: file cannot be deleted / folder cannot be deleted / USB cannot be ejected / port won't start / other.
+- **Path type**: local disk / USB / network share / sync folder (OneDrive, etc.) / WSL.
+- **Tool hit?**: run `whothehell.exe <path>` (or drop the path into the GUI) and check whether the real culprit appears in the holder list.
+- At least two participants should be non-developers.
+
+Shortest path to run the tool:
 
 ```powershell
-# 非开发者的机器：把 target\release\whodunit.exe 拷过去（单文件）
-whodunit.exe "D:\那个删不掉的文件或文件夹"     # 打开窗口并自动分析
-# 或
-whodunit.exe --scan "D:\那个删不掉的文件或文件夹"  # 无窗口，直接打印结果
+# Copy target\release\whothehell.exe to the participant's machine (single file).
+whothehell.exe "D:\file-or-folder-that-will-not-delete"          # opens the GUI and scans automatically
+# or
+whothehell.exe --scan "D:\file-or-folder-that-will-not-delete"   # headless CLI output
 ```
 
-注意：未签名 exe 第一次会弹 SmartScreen「仍要运行」；分析要 4–5 秒（进度可见、可取消）。
-结果里出现「结果可能不全 / 熔断了 N 个 PID」时，请把整段结果一起记下来（这是逼真度的一部分）。
+Note: an unsigned executable may show the SmartScreen “Run anyway” prompt on first launch. The deep scan takes about 2–3 seconds with visible progress and cancellation. If the output says “results may be incomplete / N PIDs circuit-broken”, include the full output in the record — honesty about partial results is part of the acceptance criteria.

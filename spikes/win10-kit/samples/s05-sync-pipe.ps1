@@ -2,7 +2,7 @@
 # 做法：创建同步命名管道服务端；另一个客户端连上并不断写入直到管道缓冲写满（写入线程阻塞）
 # 期望：全表扫描期间**不得挂起**；阻塞型句柄应被超时机制放弃并计入"超时"统计
 param(
-    [string]$Name = "whodunit-spike-pipe",
+    [string]$Name = "whothehell-spike-pipe",
     [int]$HoldSeconds = 120,
     [int]$BufferKB = 64,
     [string]$Tag = "S5"
@@ -13,7 +13,7 @@ using System;
 using System.IO.Pipes;
 using System.Threading;
 
-public static class WhodunitPipeHold
+public static class WhothehellPipeHold
 {
     public static NamedPipeServerStream Server;
     public static NamedPipeClientStream Client;
@@ -39,7 +39,7 @@ public static class WhodunitPipeHold
 }
 "@
 
-[WhodunitPipeHold]::Start($Name, $BufferKB)
+[WhothehellPipeHold]::Start($Name, $BufferKB)
 Write-Output ("[{0}] sync-pipe   pid={1}  name=\\.\pipe\{2} (buffer {3} KB)" -f $Tag, $PID, $Name, $BufferKB)
 $deadline = (Get-Date).AddSeconds($HoldSeconds)
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }

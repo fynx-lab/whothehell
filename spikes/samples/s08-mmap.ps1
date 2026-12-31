@@ -1,6 +1,6 @@
 ﻿# S8 — 真正的纯 Section 句柄占用：CreateFileMapping + MapViewOfFile，然后立刻 CloseHandle(file)。
 # 这样进程句柄表里只有 Section 句柄（以及映射视图），没有 File 类型句柄。
-# 用途：验证 Whodunit 当前“只查 File 类型句柄”的深扫会不会漏掉映射持有。
+# 用途：验证 Whothehell 当前“只查 File 类型句柄”的深扫会不会漏掉映射持有。
 # 用法：s08-mmap.ps1 -Path <文件> [-HoldSeconds 120]
 param(
     [Parameter(Mandatory = $true)][string]$Path,
@@ -13,7 +13,7 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-public static class WhodunitPureSection
+public static class WhothehellPureSection
 {
     static IntPtr file = IntPtr.Zero;
     static IntPtr mapping = IntPtr.Zero;
@@ -48,7 +48,7 @@ public static class WhodunitPureSection
         if (file == new IntPtr(INVALID_HANDLE_VALUE) || file == IntPtr.Zero)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateFileW failed: " + path);
 
-        mapping = CreateFileMappingW(file, IntPtr.Zero, PAGE_READWRITE, 0, 0, "whodunit_s8_pure");
+        mapping = CreateFileMappingW(file, IntPtr.Zero, PAGE_READWRITE, 0, 0, "whothehell_s8_pure");
         int mapError = Marshal.GetLastWin32Error();
         // 关键：映射对象已经引用文件，立即关闭原始 File 句柄；进程只剩 Section 句柄 + 视图。
         if (file != IntPtr.Zero) { CloseHandle(file); file = IntPtr.Zero; }
@@ -69,8 +69,8 @@ public static class WhodunitPureSection
 }
 "@
 
-[WhodunitPureSection]::Map($Path) | Out-Null
+[WhothehellPureSection]::Map($Path) | Out-Null
 Write-Output ("[{0}] pure-section pid={1}  file={2} (Section 句柄持有中，无 File 句柄)" -f $Tag, $PID, $Path)
 $deadline = (Get-Date).AddSeconds($HoldSeconds)
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-[WhodunitPureSection]::Release()
+[WhothehellPureSection]::Release()

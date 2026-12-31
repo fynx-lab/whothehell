@@ -4,10 +4,10 @@ set -u
 ROOT=/mnt/d/Side/whodunit
 PS="/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 BIN=$ROOT/spikes/spike0/target/release/handlescan.exe
-TMPW='D:\Side\whodunit\spikes\tmp'
+TMPW='D:\Side\whothehell\spikes\tmp'
 rm -rf "$ROOT/spikes/tmp/dirlock"; mkdir -p "$ROOT/spikes/tmp/dirlock"
 
-("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s03-dir-lock.ps1' -Path "$TMPW\\dirlock" -HoldSeconds 60 > /tmp/s3.log 2>&1 &)
+("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s03-dir-lock.ps1' -Path "$TMPW\\dirlock" -HoldSeconds 60 > /tmp/s3.log 2>&1 &)
 sleep 6
 echo "--- sample s3 ---"; tr -d '\r' < /tmp/s3.log | head -3
 echo "--- 通道 A: rm dirlock ---"; "$BIN" rm "$TMPW\\dirlock" | tr -d '\r'

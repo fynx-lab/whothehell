@@ -1,58 +1,108 @@
-# Whodunit（谁干的）
+# Whothehell
 
-> 仓库名：**`Whodunit`**（2026-12-26 定名，原 `who-the-hell` 停用）。
+> **Who the hell is holding that file?**
+> A Windows culprit locator that gives you *who + why + what to do* in about three seconds.
+> Launch it, type nothing, close it when done.
 
-> Windows 上的"元凶定位器"：文件删不掉、U 盘拔不出、端口起不来、电脑不睡 / 半夜自己醒、独显莫名工作、不知道谁在出声——
-> **打开它，不用输入任何东西，3 秒给出"谁干的 + 为什么 + 怎么处理"**，用完即关。
+- **Status**: 🔬 Phase 0/1 prototype. M1 (file/folder holders), M2 (USB drives), M3 (ports), M4 (power), M5 (audio sessions) and M6 (GPU activity) are implemented and have local validation records. M2 was validated on a real Ventoy USB drive (exFAT + FAT), including safe eject.
+- **License**: [MIT](LICENSE).
+- **Hard product rules**: zero background service, zero network, zero kernel drivers, zero injection, zero telemetry, not a PC manager.
+- **Repository**: `https://github.com/fynx-lab/whothehell` (moved from the former `Whodunit` name).
 
-- **状态**：🔬 **Phase 0 原型进行中**：M1 文件/目录扫描、M3 端口、M4 电源、M5 音频及 M6 GPU 已有可运行原型；M2 已在 Ventoy U 盘的 exFAT 分区上验证卷级占用者检测、结果分组与安全弹出（GUI 成功、写锁时拒绝）。Win10 19044 / Win11 26300 双基线报告见 `docs/spikes/`。
-- **归属**：Fynx 桌面产品矩阵 — 永久免费的口碑与信任工具。
-- **许可证**：[MIT](LICENSE)（已开源，2026-12-26）。
-- **产品红线**：零常驻 · 零联网 · 零驱动 · 零注入 · 开源 MIT · 不做电脑管家。
+## What it does
 
-## 文档
+Whothehell is a diagnostic tool for questions such as:
 
-| 文件 | 内容 |
+- Why can't I delete or rename this file/folder?
+- Why can't I safely remove this USB drive?
+- Which process is using a port?
+- What is preventing sleep, or what woke the machine?
+- Which application is playing audio or using the microphone?
+- Which process is using the GPU or holding dedicated VRAM?
+
+It is intentionally **not** a persistent monitor, cleaner, service, driver, or antivirus product.
+
+Current prototype coverage:
+
+| Module | Feature |
 |---|---|
-| [`docs/plan.md`](docs/plan.md) | **决策总纲**：定位、原则、功能路线、技术方案、阶段与退出条件、指标与止损线、风险登记册、待拍板问题 |
-| [`docs/research/01-competitive-landscape.md`](docs/research/01-competitive-landscape.md) | 竞品与社区痛点调研（PowerToys / Sysinternals / wholock / OFLH / System Informer / Seismo / Procyon / GpuSwitcher …） |
-| [`docs/research/02-winapi-feasibility.md`](docs/research/02-winapi-feasibility.md) | Win32 级可行性核查：每个功能用什么 API、要不要提权、坑在哪、怎么验收 |
-| [`docs/research/03-tech-stack-and-distribution.md`](docs/research/03-tech-stack-and-distribution.md) | GUI 栈实测数据、Slint 许可、代码签名、杀软误报、分发渠道、系统基线 |
-| [`docs/spikes/handle-scan.md`](docs/spikes/handle-scan.md) | **Spike A 报告**：句柄深扫实测（通道 A/B 对照、新踩到的阻塞坑、预算取值、待办） |
-| [`docs/spikes/power.md`](docs/spikes/power.md) | **Spike B 报告**：电源四件套实测（哪些要提权、与 `powercfg` 逐条对齐、结构体布局与 `Size` 语义坑） |
-| [`docs/spikes/audio.md`](docs/spikes/audio.md) | **Spike D 报告**（M5）：音频会话实测 —— 静音后 `GetPeakValue` **不归零**、`PID 0` 系统声音也会出声、端点/会话/麦克风枚举 |
-| [`docs/spikes/ui-bakeoff.md`](docs/spikes/ui-bakeoff.md) | **UI 栈对比**：本机实量 CPUI vs GPUI vs Slint（体积/启动/内存/是否用 GPU）+ 生态与许可对比 |
-| [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | **UI 原型（CPUI）**：打开即自动初检跑通（首帧初检约 10 ms / 窗口 0.3 s / 28 MB / 5.1 MB exe），含截图与下一步 |
-| [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | **Win10 19044 基线（通过）**：v1 报告空白 → 查出动态 CRT 硬依赖（已改 `+crt-static`）；v2 全项通过，并对比 Win10/Win11 差异（`File` 索引 37 vs 42） |
-| [`docs/spikes/gpu.md`](docs/spikes/gpu.md) | **Spike C / M6 报告**：PDH GPU Engine + DXGI LUID→型号；实测游戏与浏览器的 GPU 归因 |
-| [`docs/spikes/usb.md`](docs/spikes/usb.md) | **Ventoy U 盘实测**：F: exFAT / G: FAT 识别、exFAT 文件 ID 后备查询、写锁命中与释放后消失、卷级分组、移除策略与安全弹出（成功/写锁拒绝） |
-| [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | 32 条功能候选池（打分排序）+ 跨模块能力 + 命名结果 + 增长设计 |
-| [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | v1.0 原始方向草案（归档，不再维护） |
+| M1 | File/folder holders: Restart Manager fast pass + 4-worker handle scan, admin rescan, timeout/circuit-breaker and permission warnings |
+| M2 | USB volume recognition, file/volume holder scan, file/directory/RM grouping, removal policy, safe eject (`CM_Request_Device_EjectW`) |
+| M3 | TCP/UDP + IPv4/IPv6 listening ports and Windows excluded port ranges |
+| M4 | Last wake time, wake source, wake timers, power requests (with honest admin requirements) |
+| M5 | WASAPI render/capture sessions, peak meters, per-session mute with VU forced to zero |
+| M6 | GPU engine utilization, Running Time activity window, per-process dedicated VRAM and memory-only holders |
+| CLI | Same executable as the GUI: `--scan`, `--usb-scan`, `--ports`, `--listening`, `--power`, `--probe`, `--gpu`, `--capture`, `--volumes`, `--eject-info`, `--eject`, ... |
 
-## 已拍板的关键决策（五个问题全关闭）
+## Project docs
 
-| 问题 | 结论 |
+| File | Contents |
 |---|---|
-| Q1 V0.1 亮点 | **M5「谁在发声」**（音频会话，免管理员） |
-| Q2 开源 | **是，MIT**（见 [`LICENSE`](LICENSE)） |
-| Q3 技术栈 | **Rust + CPUI**（UI 框架；同日由 Slint 改定，实测依据 `docs/spikes/ui-bakeoff.md`） |
-| Q4 命名 | **`Whodunit`（谁干的）** |
-| Q5 打开即自动初检 | **做**（先上，看实测再调 300 ms 预算） |
+| [`docs/plan.md`](docs/plan.md) | Master plan: positioning, principles, roadmap, architecture, phase exits, metrics, risks and open decisions |
+| [`docs/research/01-competitive-landscape.md`](docs/research/01-competitive-landscape.md) | Competitive landscape and user pain points (PowerToys, Sysinternals, wholock, OFLH, System Informer, Seismo, Procyon, GpuSwitcher, ...) |
+| [`docs/research/02-winapi-feasibility.md`](docs/research/02-winapi-feasibility.md) | Win32 feasibility notes: APIs, elevation rules, pitfalls, acceptance methods |
+| [`docs/research/03-tech-stack-and-distribution.md`](docs/research/03-tech-stack-and-distribution.md) | GUI stack measurements, licensing, code signing, AV false positives, distribution, Windows baselines |
+| [`docs/spikes/handle-scan.md`](docs/spikes/handle-scan.md) | Spike A: handle scan, Restart Manager comparison, blocking-handle pitfalls, parallel scan |
+| [`docs/spikes/power.md`](docs/spikes/power.md) | Spike B: power APIs vs `powercfg`, elevation requirements, struct layout pitfalls |
+| [`docs/spikes/audio.md`](docs/spikes/audio.md) | Spike D (M5): audio sessions, mute behavior, endpoints, microphone capture |
+| [`docs/spikes/gpu.md`](docs/spikes/gpu.md) | Spike C (M6): PDH GPU Engine, Running Time, dedicated VRAM, DXGI LUID mapping |
+| [`docs/spikes/ui-bakeoff.md`](docs/spikes/ui-bakeoff.md) | UI stack comparison: CPUI vs GPUI vs Slint |
+| [`docs/spikes/ui-prototype.md`](docs/spikes/ui-prototype.md) | CPUI prototype log: initial probe, UI behavior, validation evidence |
+| [`docs/spikes/usb.md`](docs/spikes/usb.md) | Ventoy USB tests, exFAT fallback, volume grouping and safe eject |
+| [`docs/spikes/win10-baseline.md`](docs/spikes/win10-baseline.md) | Windows 10 19044 baseline, including the static CRT discovery |
+| [`docs/spikes/reports/virustotal-2026-12-31.md`](docs/spikes/reports/virustotal-2026-12-31.md) | VirusTotal release-candidate scan and current false-positive gate status |
+| [`docs/brainstorm/feature-backlog.md`](docs/brainstorm/feature-backlog.md) | Scored feature backlog and growth ideas |
+| [`docs/archive/plan-v1-draft.md`](docs/archive/plan-v1-draft.md) | Archived original v1.0 direction draft |
+| [`docs/real-samples-template.md`](docs/real-samples-template.md) | Template for collecting five real-user samples |
 
-详见 `docs/plan.md` §6（D1–D11）与 §7。
+## Key decisions
 
-## 现阶段最该做的三件事
+| Topic | Decision |
+|---|---|
+| V0.1 highlight | **M5 — Who is making sound?** (WASAPI sessions, no admin required) |
+| Open source | **Yes — MIT** (see [`LICENSE`](LICENSE)) |
+| Stack | **Rust + CPUI** (UI framework; selected over Slint/GPUI after local measurements) |
+| Name | **Whothehell** |
+| Startup probe | **Yes** — cheap render/audio probe before first frame; target budget 300 ms |
+| Architecture | Handle scanning always runs in an isolated child process; expensive probes stay out of the startup probe |
 
-1. **音频输出切换与麦克风实时占用** ✅ 用户已实测通过，详情见 `docs/spikes/audio.md`。
-2. **UI 原型已跑通（CPUI）** ✅：
-   - 打开即初检（首帧约 10 ms，麦克风后台补全）、“谁在发声”+一键静音（静音后 VU 归零）；
-   - **M1 句柄深扫**（子进程隔离 + 进度 + 取消，本机非管理员 4 路并行后约 2.2–2.5 s，占用者表 + 熔断/权限不足提示；CI 真实跨进程回归验证占用命中与释放消失；**Restart Manager 约 0.4 s 先给出运行中 exe/已加载模块，界面先展示，再与深扫合并**）；
-   - **M3 端口**（TCP/UDP × IPv4/IPv6，`--ports`/`--listening`）；
-   - **M4 电源**（`--power`：LastWakeTime 换算、wake_armed；45/50 如实标“需管理员”）；非空唤醒历史已拿到；
-   - **C5 权限礼仪**：一键提权重扫 / 刷新电源（ShellExecuteW runas + worker 自启 SeDebugPrivilege，打不开 6100→2400）；
-   - **M2 U 盘**：识别多分区 Ventoy USB（F: exFAT / G: FAT），文件级和卷级占用检测已在提权/非提权下实测通过；卷级结果按文件句柄/目录句柄/Restart Manager 分组，explorer.exe 有专项“不要结束进程”文案；安全弹出（`CM_Request_Device_Eject`）与移除策略已实现并在 F: 上实测：**GUI 二次确认后成功弹出，S1 写锁时拒绝弹出**；固定盘 D: 拒绝路径也验证；详见 `docs/spikes/usb.md`；
-   - **M6 GPU / capture 麦克风**：已接入（GPU 含引擎利用率、Running Time 窗口活跃毫秒、进程专用显存占用，可抓到只占显存无引擎活动的进程）；音频输出切换及浏览器开麦由用户实测通过。下一步继续补 M2 弹出链路与产品验收。
-3. ~~Spike A/B/D 双基线（Win10 19044 + Win11 26300）~~ ✅ 已有验证记录；Defender 自定义扫描对 `dist\whodunit.exe` **found no threats**（2026-12-30）；**VirusTotal 2026-12-31：2/74 报毒（Microsoft Wacatac.B!ml 泛化误报 + SecureAge APEX），待申诉/签名后复扫，在线引擎门禁尚未通过**；剩余：**5 个真实用户样本**、未覆盖的占用形态（纯 Section、delete-pending、网络共享）。整盘扫描不作发布门禁。
+## Build and run
 
-> Spike 代码与样本：`spikes/spike0`（Rust，零外部依赖）、`spikes/samples`（PowerShell/bash 样本 + 编排脚本）。
-> 注意：`.ps1` 必须 UTF-8 **带 BOM**（PowerShell 5.1 否则按 GBK 解析）。
+Requirements: Windows 10 1904x or Windows 11 (x64), Rust stable.
+
+```powershell
+cargo build --release --workspace
+cargo test --workspace --release
+```
+
+The executable is `target/release/whothehell.exe` (single file, static CRT via `.cargo/config.toml`).
+
+Useful CLI checks:
+
+```powershell
+.\target\release\whothehell.exe --probe
+.\target\release\whothehell.exe --scan "D:\path\to\locked-file.txt"
+.\target\release\whothehell.exe --usb-scan F:
+.\target\release\whothehell.exe --eject-info F
+.\target\release\whothehell.exe --gpu 2
+```
+
+## Current release-gate status
+
+- ✅ Static CRT; release binary is ~5 MiB and passes the 20 MiB size gate.
+- ✅ GitHub Actions: Windows release build, unit tests, live cross-process handle regression, size/CRT gates, CLI smoke.
+- ✅ Local Defender custom scan of the release executable: `found no threats`.
+- ⚠️ VirusTotal 2026-12-31: 68/74 undetected, 2 false-positive-style detections (`Microsoft: Trojan:Win32/Wacatac.B!ml`, `SecureAge APEX: Malicious`). False-positive submissions/signing and re-scan are pending; see the [VT report](docs/spikes/reports/virustotal-2026-12-31.md).
+- ⏳ Still open: five real-user samples (target ≥90% hit rate), final release decisions (scope/bilingual/signing), and packaging/signing.
+
+## Safety and privacy
+
+- No background process, no network access, no telemetry, no driver, no injection, no file-content collection.
+- Defaults to a normal user token. Elevation happens only after an explicit click and a single UAC prompt; the elevated worker enables `SeDebugPrivilege` itself.
+- Missing data is reported as missing: inaccessible handles, circuit-broken PIDs, unavailable sensors and admin-only power data are labeled honestly.
+
+## Development notes
+
+- `spikes/spike0` contains early Rust spike tools; `spikes/samples` contains PowerShell/bash repro samples.
+- `.ps1` files must stay **UTF-8 with BOM** for Windows PowerShell 5.1.
+- The working directory may still be named `whodunit` on some machines from before the rename; scripts preserve local paths and use `whothehell.exe` for the product binary.

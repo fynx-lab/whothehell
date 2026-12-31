@@ -1,4 +1,4 @@
-//! Whodunit 的 **UI 无关探测层**。
+//! Whothehell 的 **UI 无关探测层**。
 //!
 //! 设计原则（见 docs/plan.md）：
 //! - UI 框架可以换（当前 CPUI），探测逻辑不动；

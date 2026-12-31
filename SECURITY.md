@@ -1,36 +1,33 @@
-# 安全策略
+# Security Policy
 
-## 汇报安全问题
+## Reporting a vulnerability
 
-请**不要直接开公开 issue**。通过 GitHub 的 [Privately report a vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
-（仓库 Security → Report a vulnerability）联系维护者；或发邮件到仓库所有者 `z4none` 的 GitHub 公开邮箱。
+Please **do not open a public issue**. Use GitHub's [Privately report a vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability) flow (Security → Report a vulnerability in the repository), or email the repository owner `z4none` through the public GitHub email address.
 
-请尽量附上：Windows 版本（`winver`）、是否管理员、复现步骤、`whodunit --scan <path>` 或 `--power` 的原始输出。
-48 小时内会得到首次回复。
+Please include: Windows version (`winver`), admin status, reproduction steps, and raw output from `whothehell --scan <path>` or `--power`.
 
-## 范围（什么算安全问题）
+We aim to send an initial response within 48 hours.
 
-Whodunit 的设计红线是 **零常驻 · 零联网 · 零驱动 · 零注入 · 零遥测**（见 `docs/plan.md` §1.6）。
-按这个前提，以下算：
+## In scope
 
-- **提权路径**：`ShellExecuteW runas` 拉起 `--elevated-worker`、参数拼装、临时输出文件（`%TEMP%\whodunit-elev-*.txt`）
-  的注入/竞争/越权问题（例如被本地低权限进程预置文件、参数被劫持、结果文件泄漏他人数据）。
-- **信息泄漏**：工具把不该写的敏感路径/用户名写进日志、报告、命令行或临时文件。
-- **拒绝服务**：深扫/提权 worker 被子进程或恶意句柄拖死、内存无界、递归/缓冲溢出。
-- **杀软/EDR 误判相关**：能让工具被当成 HackTool 的行为（这是产品级风险，见 `docs/plan.md` 风险 R1）。
-- **依赖**：`cargo audit` 级别的依赖漏洞（当前运行时依赖仅 `windows` 与 `cpui`）。
+Whothehell's design rules are **zero background processes, zero network, zero drivers, zero injection, zero telemetry** (see `docs/plan.md`). Under those boundaries, the following are security issues:
 
-## 不在范围（设计如此，不是漏洞）
+- **Elevation path**: `ShellExecuteW runas` launching `--elevated-worker`, argument quoting, temporary output files (`%TEMP%\whothehell-elev-*.txt`) — injection, race conditions, privilege misuse, pre-planted files, argument hijacking, or leaking another user's data.
+- **Information disclosure**: sensitive paths/usernames leaking into logs, reports, command lines, or temp files.
+- **Denial of service**: a child process or malicious handle hanging the scanner/elevated worker, unbounded memory, recursion or buffer overflows.
+- **AV/EDR-relevant behavior**: behavior that could reasonably classify the tool as a HackTool (product risk R1 in `docs/plan.md`).
+- **Dependencies**: `cargo audit`-level vulnerabilities (runtime dependencies are currently `windows` and `cpui`).
 
-- 工具本身能**枚举全系统句柄、列进程、静音音频会话**——这是产品功能，不是提权/越权；它**不会**关远端句柄、
-  不杀进程、不写系统配置、不装服务、不常驻、不联网。
-- 默认**非管理员**运行，结果不全会在界面上如实标注；「以管理员重扫」只在用户点击时弹一次 UAC。
-- 未签名的 release exe 会触发 SmartScreen —— 签名计划见 `docs/plan.md` 风险 R10。
+## Out of scope (by design)
 
-## 提权结果文件
+- Enumerating system handles, listing processes, and muting audio sessions are core features, not privilege escalations. Whothehell does **not** close remote handles, kill processes, modify system settings, install services, stay resident, or access the network.
+- It runs as a normal user by default; admin rescan happens only after an explicit click and a single UAC prompt.
+- An unsigned release executable may trigger SmartScreen; signing plans are tracked in `docs/plan.md` risk R10.
 
-提权 worker 使用随机 GUID 文件名，在同目录先完整写入临时文件，再重命名发布；父进程仅接收带提权标记和结束记录的结果。报告读取后删除，异常退出可能留下临时文件。此标记用于检测误用或截断，不能代替 Windows 文件访问控制。
+## Elevation result files
 
-## 支持版本
+The elevated worker uses a random-GUID temporary filename, writes the full result in the same directory, flushes it, and renames it into place. The parent accepts the result only when it contains an elevation marker and a complete end record. Reports are deleted after reading; abnormal termination may leave temp files. The marker detects misuse/truncation but does not replace Windows file access controls.
 
-只有 `main` 分支的最新 release 接受安全修复（当前处于 Phase 0/1 原型阶段，无长期支持版本）。
+## Supported versions
+
+Security fixes are accepted for the latest release on `main` only. The project is currently in Phase 0/1 prototype stage and has no long-term-support branch.

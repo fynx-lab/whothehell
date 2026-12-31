@@ -3,7 +3,7 @@
 # 注意：GetPowerRequestList 需要管理员（见 docs/spikes/power.md），所以本样本要在**提权**的 powerscan 下才看得到
 param(
     [int]$HoldSeconds = 120,
-    [string]$Reason = "Whodunit spike B: hold system awake",
+    [string]$Reason = "Whothehell spike B: hold system awake",
     [string]$Tag = "S6"
 )
 
@@ -11,7 +11,7 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class WhodunitPowerRequest
+public static class WhothehellPowerRequest
 {
     [StructLayout(LayoutKind.Explicit)]
     public struct REASON_UNION
@@ -64,8 +64,8 @@ public static class WhodunitPowerRequest
 
 # 1 = PowerRequestSystemRequired（防自动睡眠）
 $err = 0
-$h = [WhodunitPowerRequest]::Create(1, $Reason, [ref]$err)
+$h = [WhothehellPowerRequest]::Create(1, $Reason, [ref]$err)
 Write-Output ("[{0}] power-req   pid={1}  type=SystemRequired handle={2} err={3} reason='{4}'" -f $Tag, $PID, $h, $err, $Reason)
 $deadline = (Get-Date).AddSeconds($HoldSeconds)
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-[WhodunitPowerRequest]::Clear($h, 1)
+[WhothehellPowerRequest]::Clear($h, 1)

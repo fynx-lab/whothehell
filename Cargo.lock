@@ -2564,15 +2564,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "whodunit"
+name = "whothehell"
 version = "0.1.0"
 dependencies = [
  "cpui",
- "whodunit-core",
+ "whothehell-core",
 ]
 
 [[package]]
-name = "whodunit-core"
+name = "whothehell-core"
 version = "0.1.0"
 dependencies = [
  "windows",

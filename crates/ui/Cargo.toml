@@ -1,14 +1,14 @@
 [package]
-name = "whodunit"
+name = "whothehell"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Whodunit（谁干的）—— 打开即初检的 Windows 元凶定位器（UI：CPUI）"
+description = "Whothehell（谁干的）—— 打开即初检的 Windows 元凶定位器（UI：CPUI）"
 
 [[bin]]
-name = "whodunit"
+name = "whothehell"
 path = "src/main.rs"
 
 [dependencies]
-whodunit-core = { path = "../core" }
+whothehell-core = { path = "../core" }
 cpui = "0.4.3"

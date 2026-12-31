@@ -1,5 +1,5 @@
 ﻿# S10 — 监听一个 TCP 端口（M3「谁占着这个端口」样本）
-# 期望：whodunit --ports <port> 报出本进程（powershell.exe）的 TCP/v4 LISTEN
+# 期望：whothehell --ports <port> 报出本进程（powershell.exe）的 TCP/v4 LISTEN
 param(
     [int]$Port = 5199,
     [int]$HoldSeconds = 120,

@@ -1,220 +1,48 @@
+# Windows 10 19044 Baseline Report v2 (Summary)
 
-===== 0. 环境 / 版本 =====
-ComputerName   : WIN10-TINY-ROOM
-User           : WIN10-TINY-ROOM\user
-Elevated       : True
-ProductName    : Windows 10 IoT Enterprise LTSC 2021
-DisplayVersion : 21H2
-CurrentBuild   : 19044.3031  (BuildBranch=vb_release)
-OSVersion      : 10.0.19044.0
-Arch           : AMD64 / Intel64 Family 6 Model 198 Stepping 2, GenuineIntel
-==> 版本判定：Windows 10 21H2 / LTSC 2021 (19044) ✅ 可以当基线（与 19045 同属 19041 平台）
-Defender 实时保护: True
-vcruntime140.dll: False   (False = 没装 VC++ 运行库；静态 CRT 的 kit 不再需要它)
-bin 内容       : audioscan.exe(295KB), handlescan.exe(405KB), powerscan.exe(283KB), whodunit.exe(5084KB)
+> Original raw command output was translated/condensed into English for repository documentation.
+> Machine: WIN10-TINY-ROOM · Windows 10 IoT Enterprise LTSC 2021 (21H2, build 19044.3031, AMD64), elevated.
+> Defender real-time protection: True. `vcruntime140.dll` present: False. Static-CRT kit v2.
 
-===== 1. handlescan types（关键：File 类型索引在 Win10 上是否仍是 42） =====
-> handlescan.exe types
-句柄表：39033 条（缓冲 4096 KB）
-类型索引映射：67 项
-Index  Type                      Handles
-16     Event                       10393
-50     EtwRegistration              9243
-44     Key                          3013
-36     WaitCompletionPacket         2709
-46     ALPC Port                    2071
-19     Semaphore                    1908
-37     File                         1693
-8      Thread                       1300
-7      Process                      1011
-35     IoCompletion                  982
-42     Section                       895
-21     IRTimer                       731
-17     Mutant                        613
-5      Token                         607
-30     TpWorkerFactory               364
-20     Timer                         288
-3      Directory                     248
-24     WindowStation                 193
-6      Job                           185
-26     Composition                   113
-4      SymbolicLink                  106
-25     Desktop                       103
-11     IoCompletionReserve            64
-49     WmiGuid                        24
-67     DxgkCompositionObject          22
+## 0. Environment
 
-File 类型索引 = 37（句柄数 1693）
-  [exit=0]
+- User: `WIN10-TINY-ROOM\user` (elevated)
+- OS: Windows 10 21H2 / LTSC 2021 (19044.3031), same 19041 platform as 19045.
+- Binaries in kit: `audioscan.exe` (295 KB), `handlescan.exe` (405 KB), `powerscan.exe` (283 KB), `whothehell.exe` (5,084 KB, static CRT).
 
-===== 2. 通道 A(RM) / 通道 B(句柄表) 对照：写锁 / 只读 / 目录 =====
-samples pids: 2424, 5160, 5744
-> handlescan.exe rm C:\Users\user\Desktop\w\tmp\s1.txt
-Restart Manager 返回 rc=0 命中 1 条（重启原因位 0x0）
-  PID     App                              Service                  Type
-  2424    Windows PowerShell                                        Console
-耗时 : 95.2 ms
-  [exit=0]
-> handlescan.exe rm C:\Users\user\Desktop\w\tmp\s2.txt
-Restart Manager 返回 rc=0 命中 1 条（重启原因位 0x0）
-  PID     App                              Service                  Type
-  5160    Windows PowerShell                                        Console
-耗时 : 54.5 ms
-  [exit=0]
-> handlescan.exe rm C:\Users\user\Desktop\w\tmp\dirlock
-Restart Manager 返回 rc=5 命中 0 条（重启原因位 0x0）
-耗时 : 12.6 ms
-  [exit=0]
-> handlescan.exe find C:\Users\user\Desktop\w\tmp\s1.txt
-目标：
-  C:\Users\user\Desktop\w\tmp\s1.txt  →  FileId vol=0x30c0255dc0252a94 id=1F790100000004000000000000000000
+## 1. Handle types
 
-占用者（通道 B：句柄表）：
-  PID     Process                  Handle     Access     ObjectName
-  2424    powershell.exe           0x7e0      0x12019f   \Device\HarddiskVolume1\Users\user\Desktop\w\tmp\s1.txt
+- Total handles: 39,033; buffer 4,096 KB; type map entries: 67.
+- **`File` type index = 37** (Win11 is 42).
+- Top types: Event 10,393; EtwRegistration 9,243; Key 3,013; WaitCompletionPacket 2,709; ALPC Port 2,071; Semaphore 1,908; File 1,693; Thread 1,300; Process 1,011; IoCompletion 982.
 
---- 统计 ---
-候选 File 句柄            : 1798
-复制失败                  : 0
-打不开的目标进程（无权限） : 444
-命中                      : 1
-探测超时（线程被杀后跳过） : 1
-熔断跳过的 PID              : 1（阈值 1 次/进程），跳过句柄 1
-    ! pid=3244 powershell.exe handle=0xbc8 access=0x120189
-耗时                      : 429 ms
-  [exit=0]
-> handlescan.exe find C:\Users\user\Desktop\w\tmp\s2.txt
-目标：
-  C:\Users\user\Desktop\w\tmp\s2.txt  →  FileId vol=0x30c0255dc0252a94 id=20790100000003000000000000000000
+## 2. Sample comparisons (elevated)
 
-占用者（通道 B：句柄表）：
-  PID     Process                  Handle     Access     ObjectName
-  5160    powershell.exe           0x77c      0x120089   \Device\HarddiskVolume1\Users\user\Desktop\w\tmp\s2.txt
+- S1 write lock (`FileShare.None`): Restart Manager rc=0, hit powershell (~95 ms); handle scan hit with access `0x12019f` (~429 ms).
+- S2 read-only open: Restart Manager also hit (~55 ms); handle scan hit `0x120089` (~371 ms).
+- S3 directory working directory: Restart Manager returned rc=5 (~13 ms); handle scan hit child CWD handle `0x100020` (~371 ms).
 
---- 统计 ---
-候选 File 句柄            : 1800
-复制失败                  : 0
-打不开的目标进程（无权限） : 444
-命中                      : 1
-探测超时（线程被杀后跳过） : 1
-熔断跳过的 PID              : 1（阈值 1 次/进程），跳过句柄 1
-    ! pid=3244 powershell.exe handle=0xc18 access=0x120189
-耗时                      : 371 ms
-  [exit=0]
-> handlescan.exe find C:\Users\user\Desktop\w\tmp\dirlock
-目标：
-  C:\Users\user\Desktop\w\tmp\dirlock  →  FileId vol=0x30c0255dc0252a94 id=21790100000003000000000000000000
+## 3. Handle scan stats
 
-占用者（通道 B：句柄表）：
-  PID     Process                  Handle     Access     ObjectName
-  4496    powershell.exe           0x40       0x100020   \Device\HarddiskVolume1\Users\user\Desktop\w\tmp\dirlock
+- `find` candidate File handles: ~1,800; inaccessible processes/handles: 444; duplicate failures: 0; blocked probe timeout: 1 (`powershell.exe`, access `0x120189`); circuit breaker: 1 PID / 1 handle.
+- `find` duration: 371–429 ms (serial spike on small Win10).
+- Full `all --budget-ms 5000`: finished in 182 ms; File handles 1,311, named 1,030, skipped 494, duplicate failures 278, timeouts 0.
 
---- 统计 ---
-候选 File 句柄            : 1802
-复制失败                  : 0
-打不开的目标进程（无权限） : 444
-命中                      : 1
-探测超时（线程被杀后跳过） : 1
-熔断跳过的 PID              : 1（阈值 1 次/进程），跳过句柄 1
-    ! pid=3244 powershell.exe handle=0xc64 access=0x120189
-耗时                      : 371 ms
-  [exit=0]
+## 4. Power APIs (elevated)
 
-===== 3. handlescan all（全表取名 + 预算 5 s） =====
-> handlescan.exe all --budget-ms 5000 --top 3
-句柄表 41990 条（4096 KB），File 索引 = 37，预算 5000 ms
-PID     Process                  Handle     Access     Path
-700     lsass.exe                0x888      0x16019f   \Device\Afd
-700     lsass.exe                0x8d4      0x16019f   \Device\Afd
-700     lsass.exe                0x8e0      0x16019f   \Device\Afd
+- `LastWakeTime(14)`: 0; `SystemWakeSource(35)`: count 0.
+- `GetPowerRequestList(45)`: success, 7 descriptors, all `PowerRequestCount == 0` (Power Manager, HD Audio `mmres.dll #900`, `\FileSystem\srvnet` ×2, service descriptors, `SystemSettings.exe` reason “Full window media playback”).
+- `WakeTimerList(50)`: success, 0 timers (all-zero table treated as empty).
+- `powercfg /requests`: all five categories “none” → matches filtered API output (difference 0).
 
---- 统计 ---
-File 类型句柄（PID>0） : 1311
-  已取名               : 1030
-  无名（已关闭/无权限） : 3
-  黑名单跳过           : 494
-  复制失败（多为无权限） : 278
-  超时（线程被杀）      : 0
-  熔断跳过句柄          : 0
-预算截断               : 否
-耗时                   : 182 ms（预算 5000 ms）
-  [exit=0]
+## 5. Audio
 
-===== 4. powerscan（Spike B）：lastwake / wake / requests / timers =====
-> powerscan.exe all
-== LastWakeTime (class 14) ==
-InterruptTime 原值 : 0 (100ns) = 0.000 s
-换算为本地时间   : 2026-12-27 01:15:42 UTC
-（配合 SystemWakeSource 判断上次是哪种源唤醒的）
+- Render endpoints: 2 (1 active Speakers, 1 unplugged Headphones).
+- Capture endpoints: 2 (active Microphone default).
+- Session: 1 inactive system-sound session.
 
-== SystemWakeSource (class 35) ==
-唤醒源条目数：0
-  （空：系统未记录到唤醒源，常见于桌面长期不休眠/刚启动）
+## 6. Other facts
 
-== GetPowerRequestList (class 45) ==
-电源请求条目数：7
-  [0] mask=0x12 请求=— 
-       内核/驱动 | reason: Power Manager
-  [1] mask=0x12 请求=— 
-       内核/驱动 [High Definition Audio Device] HDAUDIO\FUNC_01&VEN_8384&DEV_7680&SUBSYS_83847680&REV_1034\4&31e60982&0&0001 | reason: <资源字符串 mmres.dll #900>
-  [2] mask=0x12 请求=— 
-       内核/驱动 [\FileSystem\srvnet] | reason: <资源字符串 srvsvc.dll #106>
-  [3] mask=0x12 请求=— 
-       内核/驱动 [\FileSystem\srvnet] | reason: <资源字符串 srvsvc.dll #107>
-  [4] mask=0x1e 请求=— 
-       共享服务进程 PID=3144 \Device\HarddiskVolume1\Windows\System32\svchost.exe | reason: <资源字符串 c:\windows\system32\rasmans.dll #202>
-  [5] mask=0x1e 请求=— 
-       共享服务进程 PID=2532 \Device\HarddiskVolume1\Windows\System32\spoolsv.exe | reason: <资源字符串 C:\Windows\System32\localspl.dll #116>
-  [6] mask=0x3f 请求=— 
-       进程 PID=3300 \Device\HarddiskVolume1\Windows\ImmersiveControlPanel\SystemSettings.exe | reason: Full window media playback
-
-== WakeTimerList (class 50) ==
-  （无定时唤醒器）
-  解析条目数：0
-  [exit=0]
-> powercfg /lastwake
-唤醒历史记录计数 - 0
-> powercfg /waketimers
-系统中不存在活动的唤醒计时器。
-> powercfg /requests
-DISPLAY:
-无。
-
-SYSTEM:
-无。
-
-AWAYMODE:
-无。
-
-执行:
-无。
-
-PERFBOOST:
-无。
-
-ACTIVELOCKSCREEN:
-无。
-> powercfg /devicequery wake_armed
-无
-
-===== 5. audioscan：端点 / 会话 =====
-> audioscan.exe devices
-== render(输出) 端点 2 个 ==
-  默认   状态           名称
-  ★    ACTIVE       Speakers (High Definition Audio Device)
-       UNPLUGGED    Headphones (High Definition Audio Device)
-== capture(麦克风) 端点 2 个 ==
-  默认   状态           名称
-       NOTPRESENT   Internal AUX Jack (High Definition Audio Device)
-  ★    ACTIVE       Microphone (High Definition Audio Device)
-
-（注：枚举用 DEVICE_STATE_ACTIVE 才是「当前可用端点」；上面为了看状态把全部状态都列了）
-  [exit=0]
-> audioscan.exe sessions
-== render(输出) 会话（活动端点） ==
-  PID     Process                  State     Mute      Peak  Endpoint                     InstanceId(后10)
-  0       系统声音                     Inactive  -       0.0000  Speakers (High Definition Audio D… …87B2}|1%b#
-
-  Active=0 Inactive=1 Expired=0 静音会话=0
-  注：只有 Active 且 Peak>0 才能说「正在发声」；Inactive/Expired 不是元凶
-  [exit=0]
+- `powercfg /lastwake = 0`; no active wake timers; no wake-armed devices.
+- Even elevated, 444 protected/system process handles remained inaccessible — elevation is not universal coverage.
+- v1 failure cause: missing `VCRUNTIME140.dll` on clean Win10 caused silent failures. v2 static CRT fixed all 11 executable invocations (`[exit=0]`).

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Whodunit 开麦测试页</title>
+<title>Whothehell 开麦测试页</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; background: #16161a; color: #e8e8ee; font: 15px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
@@ -28,8 +28,8 @@
 </head>
 <body>
 <main>
-  <h1>Whodunit 开麦测试页</h1>
-  <div class="sub">用来验证 Whodunit 能不能看到「谁在用麦克风 / 谁在出声」。页面本身不上传任何数据，纯本地 WebAudio。</div>
+  <h1>Whothehell 开麦测试页</h1>
+  <div class="sub">用来验证 Whothehell 能不能看到「谁在用麦克风 / 谁在出声」。页面本身不上传任何数据，纯本地 WebAudio。</div>
 
   <div class="card">
     <button id="start">开始占用麦克风</button>
@@ -45,7 +45,7 @@
     <b>怎么验：</b>
     <ol>
       <li>点「<b>开始占用麦克风</b>」→ 浏览器弹权限 → 允许 → 对着麦说话，看下面条动（Windows 设置 → 隐私 → 麦克风 里也会显示“正在使用”）。</li>
-      <li><b>保持本页开着别关</b>，打开 Whodunit（或命令行 <code>whodunit.exe --capture</code>）：
+      <li><b>保持本页开着别关</b>，打开 Whothehell（或命令行 <code>whothehell.exe --capture</code>）：
         「谁在发声」卡片下面的「麦克风（capture）会话」区应出现 <b>chrome.exe / msedge.exe（PID）Active，峰值 &gt; 0</b>。</li>
       <li>点「播放 440Hz 测试音」→ 同一张卡片的输出会话里应出现该浏览器的 <b>Active</b> 会话且峰值 &gt; 0（可顺手点「静音」验证 `GetMute`）。</li>
       <li>点「停止」→ 过一两秒再看，capture 会话应回到只有系统声音占位。</li>

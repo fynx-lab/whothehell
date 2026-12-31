@@ -1,5 +1,5 @@
 ﻿# 探测三个 UI 样例会加载哪些图形栈 DLL（判断它是否走 GPU）
-$base = 'D:\Side\whodunit\spikes\ui-bakeoff'
+$base = 'D:\Side\whothehell\spikes\ui-bakeoff'
 $apps = @(
     @{ name = 'cpui-hello';  exe = "$base\cpui-hello\target\release\cpui-hello.exe" },
     @{ name = 'slint-hello'; exe = "$base\slint-hello\target\release\slint-hello.exe" },

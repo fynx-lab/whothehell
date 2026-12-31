@@ -2,7 +2,7 @@
 name = "spike0"
 version = "0.1.0"
 edition = "2021"
-description = "Whodunit Phase 0 spikes (handle deep-scan / power) — zero external dependencies, raw Win32 FFI"
+description = "Whothehell Phase 0 spikes (handle deep-scan / power) — zero external dependencies, raw Win32 FFI"
 
 [[bin]]
 name = "handlescan"

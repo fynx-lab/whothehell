@@ -1,4 +1,4 @@
-//! Whodunit Phase 0 — 共享 Win32/NT FFI 声明。
+//! Whothehell Phase 0 — 共享 Win32/NT FFI 声明。
 //!
 //! 设计约束：
 //! - **零外部依赖**（不引 windows-sys/windows crate），纯 `extern "system"` 声明，全部按 x64 布局手写；

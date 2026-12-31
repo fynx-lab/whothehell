@@ -1,113 +1,57 @@
-# 功能头脑风暴与优先级池
+# Feature Brainstorm and Priority Pool
 
-> 用法：这是**候选池**，不是承诺清单。已进入版本范围的写进 `../plan.md`；本文件保留所有想法与它们被保留/被否的理由，避免以后重复讨论。
-> 评分维度（各 1–5 分，越高越好；权重写在表头）：
-> `痛`=痛点强度(×1.2) `播`=传播/演示力(×1.0) `新`=竞品空白(×1.0) `易`=实现容易度(×1.0) `免`=免提权/免常驻(×0.8) `稳`=低误报低合规风险(×1.2)
-> 总分 ≥ 24 视为 P0 候选；20–24 为 P1；15–20 为 P2；< 15 归档。
+> This is a candidate pool, not a commitment list. Items that entered a release are tracked in `../plan.md`; this file keeps ideas and why they were kept or rejected.
+> Scoring: `Pain` (×1.2), `Spread/demo` (×1.0), `Novelty` (×1.0), `Ease` (×1.0), `No-admin/no-resident` (×0.8), `Safety/low FP` (×1.2).
+> ≥24 = P0 candidate; 20–24 = P1; 15–20 = P2; <15 archived.
 
----
+## 1. Candidate pool (by score)
 
-## 一、功能候选池（按总分排序）
+| # | Idea | Pain | Spread | New | Easy | No-admin | Safe | Total | Verdict |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | Who is making sound / one-click mute | 4 | 5 | 4 | 5 | 5 | 5 | **28.8** | P0 ✅ V0.1 highlight (M5) |
+| 2 | One-click diagnostic report export (Markdown) | 3 | 5 | 4 | 5 | 5 | 5 | **27.6** | P0 ✅ cross-module |
+| 3 | USB won't eject: who holds it + safe eject | 5 | 5 | 5 | 4 | 3 | 4 | **27.2** | P0 ✅ |
+| 4 | Who owns a port (including reserved-range diagnosis) | 4 | 3 | 3 | 5 | 5 | 5 | **25.8** | P0 ✅ |
+| 5 | GPU activity attribution (PDH + DXGI LUID) | 5 | 5 | 4 | 3 | 5 | 3 | **25.6** | P1/P0 prototype implemented |
+| 6 | Camera/mic last-used app (ConsentStore) | 4 | 4 | 3 | 5 | 5 | 4 | **25.6** | P1 |
+| 7 | CLI + JSON | 4 | 4 | 3 | 5 | 5 | 4 | **25.6** | P0 ✅ cross-module |
+| 8 | Startup triage | 4 | 5 | 5 | 3 | 4 | 3 | **24.6** | P0 ✅ UX core |
+| 9 | Memory accounting explanation | 4 | 3 | 2 | 4 | 5 | 5 | **23.8** | P1 |
+| 10 | Who is writing to disk (I/O counters) | 4 | 4 | 2 | 4 | 5 | 4 | **23.6** | P1 |
+| 11 | Focus stealing / popup watcher | 3 | 4 | 4 | 4 | 5 | 3 | **23.2** | P2 |
+| 12 | File/folder locked by whom | 5 | 4 | 2 | 3 | 4 | 4 | **23.0** | P0 ✅ entry ticket |
+| 13 | Shutdown blockers | 4 | 4 | 4 | 3 | 4 | 3 | **22.6** | P1 |
+| 14 | VRAM usage per process | 4 | 3 | 3 | 3 | 5 | 4 | **22.6** | P1 (implemented with GPU) |
+| 15 | Sleep blockers / wake source / wake timers | 5 | 5 | 5 | 2 | 2 | 2 | **22.0** | P0 ✅ |
+| 16 | Suspicious background process hint | 3 | 4 | 3 | 4 | 5 | 2 | **21.0** | P2 (hint only) |
+| 17 | Serial COM port holder | 3 | 3 | 5 | 3 | 3 | 3 | **20.6** | P2 (reuse handle scan) |
+| 18 | Time-machine replay (“what stuttered just now”) | 5 | 5 | 2 | 2 | 2 | 3 | **20.2** | ❌ V0.1 (requires resident process) |
+| 19 | Network bandwidth per process | 4 | 4 | 3 | 2 | 4 | 2 | **19.4** | P2 |
+| 20 | Screen recording/sharing right now | 4 | 5 | 4 | 1 | 2 | 2 | **18.8** | P2 (unverified, needs resident) |
+| 21 | Change graphics preference for an app | 3 | 3 | 2 | 3 | 4 | 3 | **18.4** | P2 |
+| 22 | Autoruns-lite | 3 | 3 | 1 | 4 | 4 | 3 | **18.4** | ❌ delayed (cleaner vibe) |
+| 23 | Idle CPU / DPC attribution | 3 | 3 | 3 | 2 | 3 | 3 | **17.6** | P2 |
+| 24 | Per-app energy ranking (SRUM/E3) | 4 | 4 | 3 | 1 | 1 | 3 | **17.2** | P2 |
+| 25 | Proxy/DNS/default-browser changes | 3 | 3 | 3 | 2 | 3 | 2 | **16.4** | P2 (guardian, not locator) |
+| 26 | Notification/taskbar noise | 2 | 2 | 3 | 2 | 4 | 3 | **16.2** | archived |
+| 27 | Periodic CPU wake source | 3 | 3 | 5 | 1 | 1 | 2 | **15.8** | archived |
+| 28 | Global hotkey owner | 3 | 3 | 0 | 1 | 3 | 3 | **13.6** | ❌ no enumeration API |
+| 29 | Boot-time slowdown | 3 | 2 | 1 | 2 | 3 | 2 | **13.4** | ❌ cleaner vibe |
+| 30 | Registry/junk/memory “optimizer” | 2 | 1 | 0 | 4 | 5 | 1 | **12.6** | ❌ red line |
+| 31 | Keylogger detection | 3 | 5 | 1 | 1 | 2 | 0 | **12.2** | ❌ unreliable/fear-mongering |
+| 32 | Clipboard listener enumeration | 3 | 5 | 0 | 0 | 1 | 1 | **10.6** | ❌ no public API, needs driver/injection |
 
-| # | 一句话功能 | 痛 | 播 | 新 | 易 | 免 | 稳 | 总分 | 判定 |
-|---|:--|--:|--:|--:|--:|--:|--:|--:|:--|
-| 1 | 谁在发声 / 一键静音 | 4 | 5 | 4 | 5 | 5 | 5 | **28.8** | P0 ✅ **V0.1 亮点（D2）** |
-| 2 | 诊断报告一键导出（Markdown/纯文本，可贴论坛） | 3 | 5 | 4 | 5 | 5 | 5 | **27.6** | P0 ✅ 跨模块能力，不是模块 |
-| 3 | U 盘弹不出：谁占着 + 一键弹出 | 5 | 5 | 5 | 4 | 3 | 4 | **27.2** | P0 ✅ |
-| 4 | 端口被谁占（含“这端口没人占，是系统保留段”诊断） | 4 | 3 | 3 | 5 | 5 | 5 | **25.8** | P0 ✅ |
-| 5 | 独显上在跑什么（PDH GPU Engine + DXGI 适配器归因） | 5 | 5 | 4 | 3 | 5 | 3 | **25.6** | P1 ⏳（Phase 0 spike 通过可提前进 V0.1） |
-| 6 | 摄像头/麦克风上次被谁用（ConsentStore） | 4 | 4 | 3 | 5 | 5 | 4 | **25.6** | P1 ⏳ |
-| 7 | CLI + JSON（`wth port 8080 --json --kill`） | 4 | 4 | 3 | 5 | 5 | 4 | **25.6** | P0 ✅ 跨模块能力 |
-| 8 | 现场初检 Triage（打开即跑 300 ms 廉价体检，给 0–3 张卡片） | 4 | 5 | 5 | 3 | 4 | 3 | **24.6** | P0 ✅ 体验核心 |
-| 9 | 内存对不上账（进程和 ≠ 已用的差额去哪了） | 4 | 3 | 2 | 4 | 5 | 5 | **23.8** | P1 ⏳ |
-| 10 | 谁在写我的盘（累计读写差分，免提权） | 4 | 4 | 2 | 4 | 5 | 4 | **23.6** | P1 ⏳ |
-| 11 | 谁在抢焦点 / 偷偷弹窗（SetWinEventHook 观察 10 秒） | 3 | 4 | 4 | 4 | 5 | 3 | **23.2** | P2（需“观察模式”，先做原型） |
-| 12 | 文件/目录被谁锁（拖入即查 + 解释 + 处置） | 5 | 4 | 2 | 3 | 4 | 4 | **23.0** | P0 ✅（“入场券”，分数被易/稳拉低，见下方注） |
-| 13 | 谁在阻止关机/重启（ShutdownBlockReasonQuery） | 4 | 4 | 4 | 3 | 4 | 3 | **22.6** | P1 ⏳ |
-| 14 | 谁在狂占显存（GPU Process Memory） | 4 | 3 | 3 | 3 | 5 | 4 | **22.6** | P1（并入独显模块，同一采样器顺手出） |
-| 15 | 谁阻止了睡眠 / 上次谁唤醒的 / 定时唤醒器 | 5 | 5 | 5 | 2 | 2 | 2 | **22.0** | P0 ✅（须 spike 通过，见注） |
-| 16 | “可疑后台进程”提示（无窗口 + 高 GPU + 位于 temp/AppData） | 3 | 4 | 3 | 4 | 5 | 2 | **21.0** | P2（**只能提示，不能说“挖矿/木马”**） |
-| 17 | 谁在占串口 COM（复用句柄深扫） | 3 | 3 | 5 | 3 | 3 | 3 | **20.6** | P2（小众但几乎零竞品，成本极低） |
-| 18 | 时间机器：回放“刚才那一秒是谁卡的” | 5 | 5 | 2 | 2 | 2 | 3 | **20.2** | ❌ V0.1 不做（必须常驻，且 Seismo 已占位） |
-| 19 | 谁在偷跑流量（ETW / TCP ESTATS 差分） | 4 | 4 | 3 | 2 | 4 | 2 | **19.4** | P2 |
-| 20 | 谁在录屏/共享屏幕（此刻） | 4 | 5 | 4 | 1 | 2 | 2 | **18.8** | P2（机制未验证 + 需常驻才有意义） |
-| 21 | 独显的“处置”：改图形性能首选项（GpuSwitcher 已做） | 3 | 3 | 2 | 3 | 4 | 3 | **18.4** | P2（可能激怒另一类用户） |
-| 22 | 自启项体检（Autoruns-lite） | 3 | 3 | 1 | 4 | 4 | 3 | **18.4** | ❌ 延后（会被拉进“优化大师”叙事） |
-| 23 | 谁让系统待机还在 20% CPU（含 DPC/中断归因） | 3 | 3 | 3 | 2 | 3 | 3 | **17.6** | P2 |
-| 24 | 单应用耗电排行（SRUM/E3，`powercfg /srumutil`） | 4 | 4 | 3 | 1 | 1 | 3 | **17.2** | P2（需提权 + 解析重） |
-| 25 | 谁在后台改我的代理/DNS/默认浏览器 | 3 | 3 | 3 | 2 | 3 | 2 | **16.4** | P2（属“守卫”而非“定位”，暂不碰） |
-| 26 | 谁在给我弹通知 / 谁在后台刷任务栏 | 2 | 2 | 3 | 2 | 4 | 3 | **16.2** | 归档 |
-| 27 | 谁在周期性唤醒 CPU（可中断/定时器归因） | 3 | 3 | 5 | 1 | 1 | 2 | **15.8** | 归档（ETW 深度分析，投入产出比差） |
-| 28 | 谁抢了我的全局热键 | 3 | 3 | 0 | 1 | 3 | 3 | **13.6** | ❌ 不做（无枚举 API） |
-| 29 | 谁在拖慢我的开机 | 3 | 2 | 1 | 2 | 3 | 2 | **13.4** | ❌ 不做（电脑管家心智） |
-| 30 | 清理注册表 / 垃圾清理 / 内存“优化” | 2 | 1 | 0 | 4 | 5 | 1 | **12.6** | ❌ 红线 |
-| 31 | 键盘记录器检测 | 3 | 5 | 1 | 1 | 2 | 0 | **12.2** | ❌ 不做（不可靠 + 制造恐慌） |
-| 32 | 谁在监听我的剪贴板 | 3 | 5 | 0 | 0 | 1 | 1 | **10.6** | ❌ 不做（无公开 API，需驱动/注入） |
+Scores are discussion aids, not mechanical decisions. File locks (23.0) score lower due to difficulty/hang risks but remain a required entry ticket. Power (22.0) scores lower on ease/permissions but has maximum pain/spread/novelty and is the biggest differentiator if spikes pass.
 
-> 打分是**讨论用的胶水**，不是科学，**不做机械裁决**。两处刻意的“分数与结论不符”要记住：
-> - **文件锁（23.0）** 分数被“易/稳”拉低（ 挂起坑、必须双通道），但它是用户最普遍的入口，必须进 V0.1；
-> - **电源（22.0）** 分数被“易/免/稳”拉低（需提权 + 未公开 API），但痛/播/新三项满分，是最大差异化；**前提是 Phase 0 spike 过关，否则降级或后移**。
-> - 任何 ≥ 20 分的想法都可以用一句“可核实的反驳”推翻；被否的项必须写清理由（上表已写）。
+## 2. Cross-module capabilities
 
----
+- **C1 Startup triage**: within the first ~300 ms run only cheap probes (active audio sessions, removable-volume status, power request flags, GPU activity hints, common dev ports) and show 0–3 “maybe you want to fix this” cards. Never run handle deep scans or Restart Manager in the startup probe.
+- **C2 Diagnostic report export**: environment + conclusion + evidence table (PID/process/path/access mask/request type/engine) + attempted actions. Footer “Located by Whothehell” is on by default, explain clearly to the user, and can be disabled.
+- **C3 Tiered remediation**: graceful close (`WM_CLOSE`) → terminate process (confirmation) → close handle (not in V0.1). Protection list includes PID ≤ 4, System, csrss, wininit, winlogon, lsass, smss, services, explorer, self.
+- **C4 Explanation fields**: every conclusion carries evidence (access mask, request type, engine type, volume policy).
+- **C5 Elevation etiquette**: normal user first; explain gaps; one-click elevation preserving current target; no silent elevation.
+- **C6 CLI + JSON**: same core as GUI; automation friendly.
 
-## 二、跨模块能力（比单个模块更能决定口碑）
+## 3. Product wording and positioning
 
-### C1 现场初检（Triage）——最重要的 UX 发明
-打开程序的前 300 ms 跑一组**廉价探测器**（RM 文件锁不算，句柄深扫不算）：
-- 是否有可移动盘处于"有进程占用"状态？
-- 是否有进程在发声？
-- 是否有程序阻止睡眠 / 有武装的唤醒定时器？
-- 独显上现在有没有活动？
-- 端口上有没有常见开发端口（3000/5173/8000/8080…）在监听却"我没启动"？
-→ 首页不是"功能列表"，而是**"我猜你想解决这几件事"** 的 0–3 张卡片。
-> **这是把产品从"工具集合"变成"私人助手的直觉"的东西，也是 Demo/GIF 的前 3 秒。**
-
-### C2 诊断报告导出（求助即传播）
-- 一键复制 Markdown：环境（Win 版本/架构/语言）、结论、证据表（PID/进程名/路径/命令行/占用类型/掩码/时长）、已尝试的动作与结果。
-- 页脚一行：`— 由 Whodunit（谁干的）定位 · <链接>`（**可关闭、默认开、不藏在深处**，且首版就跟用户说明有这行）。
-- 这是**最便宜的病毒式增长**：每次有人在 V2EX / issue / 群里贴报告，都是一次曝光，而且贴出来的报告自带"这工具能直接给答案"的说服力。
-
-### C3 三档处置，而不是"杀进程"
-`优雅关闭`（发 `WM_CLOSE`，允许对方保存数据）→ `结束进程`（`TerminateProcess`，二次确认）→ `释放句柄`（**V0.1 不做**，V0.2 试验开关默认关）。
-U 盘场景再加一档：`尝试静默弹出`（先温和，失败再要求处置）。
-
-### C4 解释字段（"为什么"比"是谁"更值钱）
-每条结论必须带"为什么"：
-- 文件锁：句柄类型 + 访问掩码语义（读/写/删除挂起）→ "它持有写权限，所以你删不掉"；
-- 端口：TCP/UDP、v4/v6、监听还是已连接；
-- 电源：请求类型（DISPLAY/SYSTEM/AWAYMODE/EXECUTION）+ 请求者附带的 reason 文本；
-- 音频：哪个输出设备、几个会话、峰值电平；
-- GPU：哪个适配器（LUID→型号）、哪个引擎类型（3D/Copy/VideoDecode/Compute）、显存多少。
-
-### C5 权限礼仪
-默认免提权 → 结果不全时**在结果区就地说明原因**（"3 个系统进程无法访问，以管理员身份重扫可看到"）→ 一个按钮提权重启并**保留当前目标**（拖进来的文件不用再拖一次）→ 绝不静默提权。
-
----
-
-## 三、命名（已拍板）
-
-> **2026-12-26：仓库与产品定名 `Whodunit`（中文副名「谁干的」），原仓名 `who-the-hell` 停用。**
-> 下表保留当时候选与理由备查；若发布前发现英文名在 winget / GitHub / 商标上被占，则保留中文名「谁干的」、英文改用备选 `Culprit`。
-
-| 候选 | 说明 | 优点 | 风险 | 结果 |
-|---|---|---|---|---|
-| **Whodunit（谁干的）** | 英语"推理小说 / 谁干的"专有名词 | 直译就是产品定位；好记；中英双关；天然生成吉祥物（侦探/放大镜）与文案体系（案件/嫌疑人/证据/结案） | 已有若干同名小项目/游戏，需查商标与 winget ID | ✅ **已选用（仓名 + 产品名）** |
-| **Culprit（元凶）** | 与原文档"3 秒揪出元凶"完全同词 | 短、硬核、无歧义 | 略冷；中文需另起名 | 备选 |
-| WhoTheHell | 原仓名 | 极客味最重，V2EX/GitHub 调性好 | 粗口味，进主渠道/商店受限；不适合放进 Fynx 官网正式产品列表 | ❌ 停用 |
-| 谁干的（中文名） | 与 Whodunit 配对 | 极度口语化、传播力强 | 不适合作为公司级品牌 | ✅ **作为中文副名** |
-| `Smoking Gun` / `Gotcha` / `Nailed` | 文案向 | 文案感强 | 都不如 Whodunit 直白 | 放弃 |
-
-**落位约定**：仓库 `Whodunit`、可执行文件 `whodunit.exe`、CLI `wth`、winget ID 参照 `Fynx.Whodunit`；UI 里贯彻"案件 → 嫌疑人 → 证据 → 结案"的词汇体系（这是**免费的产品人格**）。
-
----
-
-## 四、增长/传播设计（功能之外）
-
-1. **3 秒 GIF**：一支 GIF 覆盖"U 盘弹不出 → 一键弹出"，首发帖的主图。
-2. **对比图**：一张表，"用系统自带/资源监视器/命令行要几步 vs 我们 1 步"。
-3. **报告贴纸效应**（见 C2）。
-4. **开发者钩子**：`wth port 8080` 一行命令 → 在 README 顶部就能展示；配 `winget install`/`scoop install`。
-5. **红队式自我审查**：发布前用 VirusTotal 跑全部引擎，把结果截图贴在 Release 里（**"我们不只有签名，还附检测报告"**，这是把最大弱点变成信任资产的唯一方法）。
-6. **反向承诺**：在首页写"本程序不常驻、不联网、不装驱动、不留服务"——每一次竞品的恶行（弹广告、后台驻留）都会替我们宣传这句。
-7. **FAQ 页**：直接把 PowerToys File Locksmith 的已知缺陷做成一张对比表（有 issue 链接可查），比自夸有力。
+Use a “case / suspect / evidence / conclusion” vocabulary instead of “monitoring” or “optimization”: always “who + why + what to do”. The tool should feel like a fast private detective, not a dashboard or a PC manager.

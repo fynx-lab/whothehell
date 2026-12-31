@@ -1,9 +1,9 @@
-﻿# 启动 whodunit.exe，量内存/初检耗时，并截一张窗口图（验证 CPUI 渲染 + 中文）
+﻿# 启动 whothehell.exe，量内存/初检耗时，并截一张窗口图（验证 CPUI 渲染 + 中文）
 # 可选 -Target <路径>：启动时就把该路径交给应用自动深扫（用于截“谁占着这个文件”的结果图）
 # 可选 -WaitMs：窗口出现后再等多久才截图/量内存（深扫 4 s 左右，结果图请给 9000）
 param(
-    [string]$Exe = 'D:\Side\whodunit\target\release\whodunit.exe',
-    [string]$Shot = 'D:\Side\whodunit\spikes\tmp\whodunit-ui.png',
+    [string]$Exe = 'D:\Side\whothehell\target\release\whothehell.exe',
+    [string]$Shot = 'D:\Side\whothehell\spikes\tmp\whothehell-ui.png',
     [string]$Target = '',
     [int]$WaitMs = 2500,
     [string]$Extra = ''

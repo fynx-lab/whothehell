@@ -20,9 +20,9 @@ jobs:
       - name: Release size gate (hard limit 20 MiB)
         shell: pwsh
         run: |
-          $exe = Get-Item target\release\whodunit.exe
+          $exe = Get-Item target\release\whothehell.exe
           $mib = [math]::Round($exe.Length / 1MB, 2)
-          Write-Host "whodunit.exe: $mib MiB"
+          Write-Host "whothehell.exe: $mib MiB"
           if ($exe.Length -gt 20MB) { throw "超过产品计划中的 20 MiB 硬门槛" }
           if ($exe.Length -gt 12MB) { Write-Warning "超过 12 MiB 目标值（未超过硬门槛）" }
       - name: Live handle regression (NTFS file)
@@ -49,6 +49,6 @@ jobs:
       - name: Version smoke (CLI)
         shell: pwsh
         run: |
-          .\target\release\whodunit.exe --types
-          .\target\release\whodunit.exe --probe
-          .\target\release\whodunit.exe --listening | Select-Object -First 5
+          .\target\release\whothehell.exe --types
+          .\target\release\whothehell.exe --probe
+          .\target\release\whothehell.exe --listening | Select-Object -First 5

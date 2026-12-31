@@ -2,15 +2,15 @@
 # 目的：补上 docs/spikes/*.md 里「提权对照」待办：
 #   - Spike A：提权重扫同一批样本，量化"打不开的进程句柄"是否消失
 #   - Spike B：GetPowerRequestList / WakeTimerList 在提权下与 powercfg 逐条对齐
-# 输出：D:\Side\whodunit\spikes\tmp\elevated.txt（UTF-8）
+# 输出：D:\Side\whothehell\spikes\tmp\elevated.txt（UTF-8）
 param(
-    [string]$OutFile = 'D:\Side\whodunit\spikes\tmp\elevated.txt',
+    [string]$OutFile = 'D:\Side\whothehell\spikes\tmp\elevated.txt',
     [int]$HoldSeconds = 120
 )
 
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # D:\Side\whodunit
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # D:\Side\whothehell
 $bin = Join-Path $root 'spikes\spike0\target\release'
 $hs = Join-Path $bin 'handlescan.exe'
 $ps_ = Join-Path $bin 'powerscan.exe'

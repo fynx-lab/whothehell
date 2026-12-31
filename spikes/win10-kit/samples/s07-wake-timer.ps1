@@ -11,7 +11,7 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class WhodunitWakeTimer
+public static class WhothehellWakeTimer
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct LARGE_INTEGER { public long QuadPart; }
@@ -37,7 +37,7 @@ public static class WhodunitWakeTimer
 "@
 
 $err = 0
-$h = [WhodunitWakeTimer]::Arm($DueMinutes, [ref]$err)
+$h = [WhothehellWakeTimer]::Arm($DueMinutes, [ref]$err)
 Write-Output ("[{0}] wake-timer  pid={1}  handle={2} dueIn={3}min err={4}" -f $Tag, $PID, $h, $DueMinutes, $err)
 $deadline = (Get-Date).AddSeconds($HoldSeconds)
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }

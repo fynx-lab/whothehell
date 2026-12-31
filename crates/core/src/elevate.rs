@@ -1,8 +1,8 @@
 //! 权限礼仪（plan C5）：一键提工 + 保留上下文。
 //!
 //! 做法：`ShellExecuteW(..., "runas", ...)` 拉起 **提权后的自己**：
-//!   `whodunit.exe --elevated-worker scan  "<path>"   "<outfile>"`
-//!   `whodunit.exe --elevated-worker power ""          "<outfile>"`
+//!   `whothehell.exe --elevated-worker scan  "<path>"   "<outfile>"`
+//!   `whothehell.exe --elevated-worker power ""          "<outfile>"`
 //! 提权进程把结果按行协议写入 outfile，父进程在后台线程里轮询 outfile 再解析。
 //! 不静默提权：只在用户点「以管理员重扫 / 刷新电源」时弹 UAC；被拒绝时返回错误，不反复弹。
 
@@ -207,7 +207,7 @@ pub fn wait_for_outfile(outfile: &str, wait_ms: u64) -> Result<String, String> {
 /// 生成随机 GUID 的临时 outfile 路径。
 pub fn temp_outfile(tag: &str) -> String {
     let mut p = std::env::temp_dir();
-    p.push(format!("whodunit-elev-{tag}-{}.txt", unique_id()));
+    p.push(format!("whothehell-elev-{tag}-{}.txt", unique_id()));
     p.to_string_lossy().to_string()
 }
 
@@ -220,14 +220,14 @@ mod tests {
     #[test]
     fn windows_parses_quoted_elevation_arguments() {
         for arg in ["", "C:\\some directory\\", "C:\\中文\\文件.txt", "one\"two", "ends with slash\\"] {
-            let line = wide(&format!("whodunit.exe --elevated-worker scan {} {}", quote_arg(arg), quote_arg("C:\\temp\\report.txt")));
+            let line = wide(&format!("whothehell.exe --elevated-worker scan {} {}", quote_arg(arg), quote_arg("C:\\temp\\report.txt")));
             let mut count = 0;
             let argv = unsafe { CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut count) };
             assert!(!argv.is_null());
             let args: Vec<String> = unsafe { std::slice::from_raw_parts(argv, count as usize) }
                 .iter().map(|ptr| unsafe { ptr.to_string().unwrap() }).collect();
             unsafe { LocalFree(Some(HLOCAL(argv.cast()))); }
-            assert_eq!(args, ["whodunit.exe", "--elevated-worker", "scan", arg, "C:\\temp\\report.txt"]);
+            assert_eq!(args, ["whothehell.exe", "--elevated-worker", "scan", arg, "C:\\temp\\report.txt"]);
         }
     }
 

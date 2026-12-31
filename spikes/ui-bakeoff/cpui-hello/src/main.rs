@@ -3,15 +3,15 @@
 use cpui::{App, Options, Ui};
 
 #[derive(Default)]
-struct WhodunitProbe {
+struct WhothehellProbe {
     count: u32,
     name: String,
 }
 
-impl App for WhodunitProbe {
+impl App for WhothehellProbe {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().p(24).gap(12).children(|ui| {
-            ui.heading(format_args!("Whodunit UI bakeoff — clicked {} times", self.count));
+            ui.heading(format_args!("Whothehell UI bakeoff — clicked {} times", self.count));
             if ui.button("Click").primary().clicked() {
                 self.count += 1;
             }
@@ -22,5 +22,5 @@ impl App for WhodunitProbe {
 }
 
 fn main() -> Result<(), cpui::Error> {
-    cpui::run(Options::default(), WhodunitProbe::default())
+    cpui::run(Options::default(), WhothehellProbe::default())
 }
