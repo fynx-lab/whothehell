@@ -9,13 +9,16 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cpui::{App, AppControl, Options, Style, Ui, Waker};
+use cpui::{
+    App, AppControl, ColorStop, FillRule, Font, GradientShape, LineCap, Options, Painter, Path, Rect,
+    Sizing, StrokeStyle, Style, Ui, Waker,
+};
 
 use whothehell_core::audio::{self, Session};
 use whothehell_core::gpu;
@@ -76,6 +79,7 @@ struct Whothehell {
 
     /// 当前激活的标签页（0=总览，1=声音，2=文件，3=端口，4=U盘，5=电源，6=GPU，7=初检）
     active_tab: usize,
+    sound_history: VecDeque<f32>,
 
     // ---- M2 U 盘 ----
     volumes: Vec<usb::Volume>,
@@ -138,6 +142,7 @@ impl Default for Whothehell {
             volume_loaded: false,
             eject_confirm: None,
             active_tab: 0,
+            sound_history: VecDeque::new(),
             gpu: None,
             gpu_rx: None,
             gpu_started: false,
@@ -184,7 +189,17 @@ impl Whothehell {
     fn refresh_now(&mut self) {
         let c = quick_check();
         self.merge_peaks(&c);
+        self.push_sound_sample(sound_level(&c));
         self.check = Some(c);
+    }
+
+    fn push_sound_sample(&mut self, level: f32) {
+        let prev = self.sound_history.back().copied().unwrap_or(0.0);
+        let smoothed = level.clamp(0.0, 1.0).max(prev * 0.82);
+        self.sound_history.push_back(smoothed);
+        while self.sound_history.len() > 90 {
+            self.sound_history.pop_front();
+        }
     }
 
     /// 启动一次句柄深扫：**子进程隔离**（plan D5）—— 跑 whothehell.exe --scan-worker <path>，
@@ -343,6 +358,109 @@ fn display_peak(peaks: &HashMap<String, f32>, s: &Session) -> f32 {
     if s.muted { 0.0 } else { peak_of(peaks, s) }
 }
 
+fn sound_level(c: &QuickCheck) -> f32 {
+    c.sessions
+        .iter()
+        .filter(|s| s.active && !s.muted)
+        .map(|s| s.peak)
+        .fold(0.0f32, f32::max)
+        .clamp(0.0, 1.0)
+}
+
+/// Compact live line/area chart for the overview page.
+fn draw_sound_chart(p: &mut Painter<'_>, values: &[f32]) {
+    let (w, h) = p.size();
+    if w < 140.0 || h < 36.0 {
+        return;
+    }
+    let accent = p.theme().accent;
+    let muted_fg = p.theme().muted_foreground;
+    let border = p.theme().border;
+    let plot = Rect::new(32.0, 6.0, w - 42.0, h - 20.0);
+    if plot.w <= 20.0 || plot.h <= 10.0 {
+        return;
+    }
+    for (label, level) in [("1.0", 1.0f32), ("0.5", 0.5), ("0.0", 0.0)] {
+        let y = plot.y + plot.h * (1.0 - level);
+        p.line((plot.x, y), (plot.x + plot.w, y), 1.0, border.alpha(0.55));
+        p.text(Font::mono(9.0), (2.0, y - 5.0), label, muted_fg);
+    }
+    if values.is_empty() {
+        p.text(Font::ui(11.0), (plot.x + 8.0, plot.y + plot.h / 2.0 - 6.0), "等待声音采样…", muted_fg);
+        return;
+    }
+    let y_of = |v: f32| plot.y + plot.h * (1.0 - v.clamp(0.0, 1.0));
+    let points: Vec<(f32, f32)> = if values.len() == 1 {
+        let y = y_of(values[0]);
+        vec![(plot.x, y), (plot.x + plot.w, y)]
+    } else {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (plot.x + plot.w * i as f32 / (values.len() - 1) as f32, y_of(v)))
+            .collect()
+    };
+    let mut line = Path::new();
+    let mut area = Path::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        if i == 0 {
+            line.move_to(x, y);
+            area.move_to(x, plot.y + plot.h);
+            area.line_to(x, y);
+        } else {
+            line.line_to(x, y);
+            area.line_to(x, y);
+        }
+    }
+    if let Some(&(lx, _)) = points.last() {
+        area.line_to(lx, plot.y + plot.h).close();
+    }
+    let stops = [ColorStop::new(accent.alpha(0.35), 0.0), ColorStop::new(accent.alpha(0.02), 1.0)];
+    p.fill_path_gradient(&area, FillRule::NonZero, GradientShape::Linear(180.0), &stops, plot);
+    p.stroke_path(&line, StrokeStyle::new(2.0).cap(LineCap::Round), accent);
+    if let Some(&(lx, ly)) = points.last() {
+        p.rounded(Rect::new(lx - 2.5, ly - 2.5, 5.0, 5.0), 2.5, accent);
+    }
+}
+
+/// Horizontal bar chart for top GPU processes (percent or VRAM relative value).
+fn draw_gpu_bars(p: &mut Painter<'_>, rows: &[(String, f32, String)]) {
+    let (w, h) = p.size();
+    if rows.is_empty() || w < 180.0 || h < 18.0 {
+        return;
+    }
+    let fg = p.theme().foreground;
+    let muted_fg = p.theme().muted_foreground;
+    let track = p.theme().muted;
+    let accent = p.theme().accent;
+    let label_w = (w * 0.28).clamp(110.0, 190.0);
+    let value_w = 62.0;
+    let bar_x = label_w + 8.0;
+    let bar_w = (w - bar_x - value_w - 8.0).max(20.0);
+    let row_h = h / rows.len() as f32;
+    let font = Font::ui(11.0);
+    let vfont = Font::mono(10.0);
+    for (i, (name, frac, value)) in rows.iter().enumerate() {
+        let y = i as f32 * row_h;
+        let mut label = name.clone();
+        if p.measure(font, &label) > label_w {
+            while label.chars().count() > 1 && p.measure(font, &format!("{}…", label)) > label_w {
+                label.pop();
+            }
+            label.push('…');
+        }
+        p.text(font, (0.0, y + (row_h - 14.0) / 2.0), label, fg);
+        let ty = y + (row_h - 10.0) / 2.0;
+        p.rounded(Rect::new(bar_x, ty, bar_w, 10.0), 5.0, track);
+        let fill_w = bar_w * (frac.clamp(0.0, 100.0) / 100.0);
+        if fill_w > 0.5 {
+            p.rounded(Rect::new(bar_x, ty, fill_w.max(2.0), 10.0), 5.0, accent);
+        }
+        let vw = p.measure(vfont, value);
+        p.text(vfont, (w - vw, y + (row_h - 13.0) / 2.0), value.as_str(), muted_fg);
+    }
+}
+
 fn hex(v: usize) -> String {
     format!("{v:#x}")
 }
@@ -400,6 +518,7 @@ impl App for Whothehell {
             let c = quick_check();
             self.initial_ms = c.total_ms;
             self.merge_peaks(&c);
+            self.push_sound_sample(sound_level(&c));
             self.check = Some(c);
         }
 
@@ -507,6 +626,7 @@ impl App for Whothehell {
             (c.sessions.clone(), c.timings.clone(), c.total_ms, c.over_budget, c.endpoints_active)
         };
         let peaks_snapshot = self.peaks.clone();
+        let sound_history: Vec<f32> = self.sound_history.iter().copied().collect();
         let dropped = self.dropped.clone();
         let last_action = self.last_action.clone();
         let scan_report = self.scan_report.clone();
@@ -574,6 +694,47 @@ impl App for Whothehell {
                                     .partial_cmp(&display_peak(&peaks_snapshot, a))
                                     .unwrap_or(std::cmp::Ordering::Equal)
                             });
+                            let mut gpu_rows: Vec<(String, f32, String)> = Vec::new();
+                            let mut gpu_chart_note = String::new();
+                            if let Some(g) = &gpu_rep {
+                                if g.error.is_none() {
+                                    let active: Vec<&gpu::GpuActivity> = g
+                                        .activities
+                                        .iter()
+                                        .filter(|a| !a.engines.is_empty())
+                                        .take(5)
+                                        .collect();
+                                    if !active.is_empty() {
+                                        let max = active.iter().map(|a| a.max_pct).fold(0.0_f64, f64::max);
+                                        let scale = ((max / 10.0).ceil() * 10.0).clamp(10.0, 100.0);
+                                        gpu_chart_note = format!("利用率 · 相对量程 {:.0}%", scale);
+                                        for a in active {
+                                            gpu_rows.push((
+                                                format!("{} ({})", a.process, if a.is_discrete { "独显" } else { "核显" }),
+                                                (a.max_pct / scale * 100.0) as f32,
+                                                format!("{:.1}%", a.max_pct),
+                                            ));
+                                        }
+                                    } else {
+                                        let mem: Vec<&gpu::GpuActivity> = g
+                                            .activities
+                                            .iter()
+                                            .filter(|a| a.dedicated_bytes > 0)
+                                            .take(5)
+                                            .collect();
+                                        if let Some(max_bytes) = mem.iter().map(|a| a.dedicated_bytes).max() {
+                                            gpu_chart_note = "专用显存 · 相对比例".to_string();
+                                            for a in mem {
+                                                gpu_rows.push((
+                                                    a.process.clone(),
+                                                    (a.dedicated_bytes as f64 / max_bytes as f64 * 100.0) as f32,
+                                                    format_bytes(a.dedicated_bytes),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             ui.card().children(|ui| {
                                 ui.heading("一目了然");
                                 ui.text("只显示最关键状态；完整列表在对应标签页。").text_sm().muted();
@@ -664,6 +825,45 @@ impl App for Whothehell {
                                     ui.text(text).text_sm();
                                     if ui.button("详情").clicked() { active_tab = 6; }
                                 });
+                            });
+                            let current_level = sound_history.last().copied().unwrap_or(0.0);
+                            let peak_level = sound_history.iter().copied().fold(0.0_f32, f32::max);
+                            ui.card().children(|ui| {
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.heading("声音活动");
+                                    ui.text(format!(
+                                        "当前 {:.3} · 采样峰值 {:.3} · {} 点（约 {:.0} 秒）",
+                                        current_level,
+                                        peak_level,
+                                        sound_history.len(),
+                                        sound_history.len() as f32 * 0.7
+                                    ))
+                                    .text_sm()
+                                    .muted();
+                                });
+                                let vals = sound_history.clone();
+                                ui.canvas(Sizing::FILL, 84.0).paint(move |p| draw_sound_chart(p, &vals));
+                            });
+                            ui.card().children(|ui| {
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.heading("GPU 进程占用 Top 5");
+                                    if !gpu_chart_note.is_empty() {
+                                        ui.text(gpu_chart_note.clone()).text_sm().muted();
+                                    }
+                                });
+                                if gpu_rows.is_empty() {
+                                    ui.text(match &gpu_rep {
+                                        None => "正在采样 GPU…",
+                                        Some(g) if g.error.is_some() => "GPU 采样失败",
+                                        _ => "当前没有 GPU 活动或 ≥32 MiB 专用显存占用",
+                                    })
+                                    .text_sm()
+                                    .muted();
+                                } else {
+                                    let rows = gpu_rows.clone();
+                                    ui.canvas(Sizing::FILL, rows.len() as f32 * 22.0 + 6.0)
+                                        .paint(move |p| draw_gpu_bars(p, &rows));
+                                }
                             });
                             ui.container(Style::row().gap(8).items_center().w_fill()).children(|ui| {
                                 if ui.button("文件 / 文件夹被谁占用").clicked() { active_tab = 2; }
@@ -1272,11 +1472,12 @@ impl App for Whothehell {
 
     fn update(&mut self, app: &mut AppControl<'_>) {
         if let Some(rx) = &self.rx {
-            let mut latest: Option<QuickCheck> = None;
+            let mut got: Vec<QuickCheck> = Vec::new();
             while let Ok(c) = rx.try_recv() {
-                latest = Some(c);
+                got.push(c);
             }
-            if let Some(c) = latest {
+            for c in got {
+                self.push_sound_sample(sound_level(&c));
                 self.merge_peaks(&c);
                 self.check = Some(c);
             }

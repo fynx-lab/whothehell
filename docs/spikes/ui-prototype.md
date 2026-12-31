@@ -12,6 +12,8 @@ The app uses a compact **tabbed layout** built with CPUI 0.4.3: a fixed header a
 - One compact overview card (“At a glance”) with four status rows: **Sound** (top active session + peak, quick mute/unmute when attributable, Details), **Sleep/Wake** (active request count and top requesters or requires-administrator), **Removable drives** (detected partitions and removal policy or none detected), **GPU activity** (top active process and percentage, or memory-only holder).
 - Quick-jump buttons: file/folder locked, port owner, USB won't eject.
 - Muted note: first-frame probe is cheap; detailed timings are on the Startup probe tab.
+- **Sound activity chart**: a live line/area chart under the summary card plots up to 90 samples of render peak level (about 63 s at the ~0.7 s refresh interval, slow decay 0.82 between samples, muted sessions excluded) with 0.0/0.5/1.0 grid lines, gradient fill and a current-point marker. Header shows current value, session peak and approximate duration.
+- **GPU Top 5 chart**: a horizontal bar chart under the sound chart; when engine activity exists it shows top 5 processes by max utilization with a rounded relative scale (10–100%); when there is no engine activity it switches to top 5 dedicated-VRAM holders by relative VRAM. Values are shown right-aligned; labels are truncated with an ellipsis when needed.
 - Screenshots (current UI language is Chinese): docs/spikes/img/ui-overview.png, ui-tab-sound.png, ui-tab-gpu.png.
 
 ### Detail tabs

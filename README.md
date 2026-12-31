@@ -24,7 +24,7 @@ It is intentionally **not** a persistent monitor, cleaner, service, driver, or a
 
 Current prototype coverage:
 
-- **UI**: fixed header + CPUI tabs — **Overview** shows only key status at a glance (sound, sleep blockers, removable drives, GPU, plus quick jumps); detailed tables and settings live in dedicated **Sound / Files / Ports / USB / Power / GPU / Startup probe** tabs.
+- **UI**: fixed header + CPUI tabs — **Overview** shows key status at a glance (sound, sleep blockers, removable drives, GPU) plus two charts: a live sound-activity line/area chart and a GPU top-5 utilisation/VRAM bar chart; detailed tables live in dedicated **Sound / Files / Ports / USB / Power / GPU / Startup probe** tabs.
 
 | Module | Feature |
 |---|---|
