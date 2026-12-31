@@ -5,18 +5,27 @@
 
 ## 1. Current UI
 
-The app is a scrollable column of cards built with CPUI 0.4.3:
+The app uses a compact **tabbed layout** built with CPUI 0.4.3: a fixed header and eight tabs — **Overview, Sound, Files, Ports, USB, Power, GPU, Startup probe**. The Overview shows only key status at a glance; detailed tables and diagnostics live in their own tabs, which scroll independently.
 
-1. **Top bar**: product name, first-frame probe badge (`probe N ms`), budget warning if >300 ms, non-admin badge, one-line tagline, last action/error text.
-2. **Who is making sound (M5)**: sessions across all active render endpoints with process/PID/state/endpoint, smoothed peak bar, exact peak or “Muted” when `GetMute` is true, mute/unmute button; below it a capture/microphone section (background-probed) and timing note.
-3. **Who is holding this file/folder (M1)**: path input + Analyze button, drag-and-drop, progress with elapsed time and cancel, holder table, admin rescan button, statistical warnings (inaccessible processes, timeouts/circuit breaker), Restart Manager note. Volume scans group file handles / directory handles / Restart Manager entries and show Explorer-specific advice.
-4. **Who owns this port (M3)**: port input, matching TCP/UDP IPv4/IPv6 entries, or reserved/excluded range explanation when no process owns it.
-5. **Why won’t this USB drive eject (M2)**: drive list (removable or USB-bus volumes), refresh button, volume label/filesystem/serial/BusType/device path, removal policy, “Find holders” and “Safe eject” (with confirm step), volume-scan instructions.
-6. **Who is preventing sleep / what woke it (M4)**: wake time/source, armed wake devices, power request/timer data; admin-only fields labeled honestly with “Requires administrator”.
-7. **Who is using the GPU (M6)**: DXGI adapters with VRAM/LUID/discrete or integrated, then active processes: adapter, PID, process, engine percentages, dedicated VRAM and Running Time active ms; memory-only holders are listed with “no engine activity”.
-8. **Startup probe details**: render endpoint and render-session timings + background capture timing.
+### Overview tab
 
-Whole page uses `ui.scroll().w_fill().h_fill()`; forgetting `.w_fill().h_fill()` on `ui.scroll()` collapsed the page to blank in early testing.
+- One compact overview card (“At a glance”) with four status rows: **Sound** (top active session + peak, quick mute/unmute when attributable, Details), **Sleep/Wake** (active request count and top requesters or requires-administrator), **Removable drives** (detected partitions and removal policy or none detected), **GPU activity** (top active process and percentage, or memory-only holder).
+- Quick-jump buttons: file/folder locked, port owner, USB won't eject.
+- Muted note: first-frame probe is cheap; detailed timings are on the Startup probe tab.
+- Screenshots (current UI language is Chinese): docs/spikes/img/ui-overview.png, ui-tab-sound.png, ui-tab-gpu.png.
+
+### Detail tabs
+
+1. **Sound**: sessions across all active render endpoints with process/PID/state/endpoint, smoothed peak bar, exact peak or “Muted” when `GetMute` is true, mute/unmute button; below it a capture/microphone section (background-probed) and timing note.
+2. **Files**: path input + Analyze button, drag-and-drop, progress with elapsed time and cancel, holder table, admin rescan button, statistical warnings (inaccessible processes, timeouts/circuit breaker), Restart Manager note. Volume scans group file handles / directory handles / Restart Manager entries and show Explorer-specific advice.
+3. **Ports**: port input, matching TCP/UDP IPv4/IPv6 entries, or reserved/excluded range explanation when no process owns it.
+4. **USB**: drive list (removable or USB-bus volumes), refresh button, volume label/filesystem/serial/BusType/device path, removal policy, Find holders and Safe eject (with confirm step), volume-scan instructions.
+5. **Power**: wake time/source, armed wake devices, power request/timer data; admin-only fields labeled honestly with Requires administrator.
+6. **GPU**: DXGI adapters with VRAM/LUID/discrete or integrated, then active processes: adapter, PID, process, engine percentages, dedicated VRAM and Running Time active ms; memory-only holders are listed with “no engine activity”.
+7. **Startup probe**: render endpoint and render-session timings + background capture timing.
+8. **Fixed header**: product name, first-frame probe badge, budget warning if over 300 ms, non-admin badge, tagline, last action/error text.
+
+Tab content scrolls inside `ui.scroll().w_fill().h_fill()`; forgetting `.w_fill().h_fill()` on `ui.scroll()` collapsed the page to blank in early testing. CPUI’s built-in `ui.tabs(...).line()` handles keyboard and mouse tab switching.
 
 ## 2. Startup probe (Q5)
 

@@ -1,7 +1,7 @@
 ﻿# 启动 whothehell.exe 并把内容滚到底部后截图（给「谁占着这个端口」结果图用）
 param(
-    [string]$Exe = 'D:\Side\whothehell\target\release\whothehell.exe',
-    [string]$Shot = 'D:\Side\whothehell\spikes\tmp\ui-scrolled.png',
+    [string]$Exe = 'D:\Side\whodunit\target\release\whothehell.exe',
+    [string]$Shot = 'D:\Side\whodunit\spikes\tmp\ui-scrolled.png',
     [string]$Arg = '--port 18082',
     [int]$PageDowns = 3,
     [int]$WaitMs = 1500

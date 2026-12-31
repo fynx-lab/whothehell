@@ -74,6 +74,9 @@ struct Whothehell {
     port_report: Option<(u16, Vec<PortEntry>)>,
     initial_port: Option<u16>,
 
+    /// 当前激活的标签页（0=总览，1=声音，2=文件，3=端口，4=U盘，5=电源，6=GPU，7=初检）
+    active_tab: usize,
+
     // ---- M2 U 盘 ----
     volumes: Vec<usb::Volume>,
     volume_rx: Option<Receiver<Vec<usb::Volume>>>,
@@ -134,6 +137,7 @@ impl Default for Whothehell {
             volume_loading: false,
             volume_loaded: false,
             eject_confirm: None,
+            active_tab: 0,
             gpu: None,
             gpu_rx: None,
             gpu_started: false,
@@ -534,8 +538,13 @@ impl App for Whothehell {
         let scan_elevated = self.scan_elevated;
 
         // ---- 5) 界面 ----
-        ui.scroll().w_fill().h_fill().children(|ui| {
-        ui.container(Style::column().p(20).gap(14).w_fill()).children(|ui| {
+        let mut active_tab = self.active_tab;
+        let tab_items = [
+            (0usize, "总览"), (1, "声音"), (2, "文件 / 文件夹"), (3, "端口"),
+            (4, "U 盘"), (5, "电源"), (6, "GPU"), (7, "初检"),
+        ];
+        ui.container(Style::column().w_fill().h_fill()).children(|ui| {
+            ui.container(Style::column().p(20).pb(4).gap(8).w_fill()).children(|ui| {
             // 顶栏
             ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
                 ui.heading("Whothehell · 谁干的");
@@ -553,6 +562,117 @@ impl App for Whothehell {
                 ui.text(format!("提权失败/取消：{e}")).text_sm();
             }
 
+                ui.tabs(&mut active_tab, &tab_items).line();
+            });
+            ui.scroll().w_fill().h_fill().children(|ui| {
+                ui.container(Style::column().p(20).pt(8).gap(14).w_fill()).children(|ui| {
+                    match active_tab {
+                        0 => {
+                            let mut active_sessions: Vec<&Session> = sessions.iter().filter(|s| s.active).collect();
+                            active_sessions.sort_by(|a, b| {
+                                display_peak(&peaks_snapshot, b)
+                                    .partial_cmp(&display_peak(&peaks_snapshot, a))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            ui.card().children(|ui| {
+                                ui.heading("一目了然");
+                                ui.text("只显示最关键状态；完整列表在对应标签页。").text_sm().muted();
+                                ui.separator();
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.text("正在发声").font_medium();
+                                    if let Some(s) = active_sessions.first() {
+                                        let p = display_peak(&peaks_snapshot, s);
+                                        let who = if s.system_sounds {
+                                            "系统声音（无法归因进程）".to_string()
+                                        } else {
+                                            format!("{}（PID {}）", s.process, s.pid)
+                                        };
+                                        ui.text(format!("{who} · {} · 峰值 {:.3}", s.endpoint, p)).text_sm();
+                                        if !s.system_sounds {
+                                            let label = if s.muted { "取消静音" } else { "静音" };
+                                            if ui.button(label).clicked() {
+                                                toggle = Some((s.pid, !s.muted));
+                                            }
+                                        }
+                                        if active_sessions.len() > 1 {
+                                            ui.text(format!("等 {} 个活动会话", active_sessions.len())).text_sm().muted();
+                                        }
+                                    } else {
+                                        ui.text("当前没有程序在发声").text_sm().muted();
+                                    }
+                                    if ui.button("详情").clicked() { active_tab = 1; }
+                                });
+                                ui.separator();
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.text("睡眠 / 唤醒").font_medium();
+                                    let text = match &power_rep {
+                                        None => "正在检查电源请求…".to_string(),
+                                        Some(p) => {
+                                            if p.denied.iter().any(|d| d.contains("GetPowerRequestList")) {
+                                                "需要管理员才能查看阻止睡眠的请求".to_string()
+                                            } else if p.requests.is_empty() {
+                                                "未发现阻止睡眠的活动请求".to_string()
+                                            } else {
+                                                let names: Vec<String> = p.requests.iter().take(2).map(|r| {
+                                                    let kinds: Vec<String> = r.kinds.iter().map(|(k, n)| format!("{k}×{n}")).collect();
+                                                    format!("{}（{}）", r.who, kinds.join("+"))
+                                                }).collect();
+                                                format!("{} 条活动请求：{}", p.requests.len(), names.join("、"))
+                                            }
+                                        }
+                                    };
+                                    ui.text(text).text_sm();
+                                    if ui.button("详情").clicked() { active_tab = 5; }
+                                });
+                                ui.separator();
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.text("移动盘").font_medium();
+                                    let candidates: Vec<&usb::Volume> = volumes_snapshot.iter().filter(|v| v.removable || v.usb_bus).collect();
+                                    let text = if candidates.is_empty() {
+                                        if volume_loading { "正在读取卷列表…".to_string() } else { "未检测到可移动盘 / USB 盘".to_string() }
+                                    } else {
+                                        let drives: Vec<String> = candidates
+                                            .iter()
+                                            .map(|v| format!("{} {}", v.drive, if v.label.is_empty() { &v.file_system } else { &v.label }))
+                                            .collect();
+                                        let policy = candidates
+                                            .iter()
+                                            .find_map(|v| v.removal_policy)
+                                            .map(|p| format!(" · 移除策略：{}", usb::policy_label(p)))
+                                            .unwrap_or_default();
+                                        format!("{} 个分区：{}{}", candidates.len(), drives.join("、"), policy)
+                                    };
+                                    ui.text(text).text_sm();
+                                    if ui.button("详情").clicked() { active_tab = 4; }
+                                });
+                                ui.separator();
+                                ui.container(Style::row().gap(10).items_center().w_fill()).children(|ui| {
+                                    ui.text("GPU 活动").font_medium();
+                                    let text = match &gpu_rep {
+                                        None => "正在采样 GPU…".to_string(),
+                                        Some(g) if g.error.is_some() => format!("采样失败：{}", g.error.as_deref().unwrap_or("")),
+                                        Some(g) if g.activities.is_empty() => "没有 GPU 引擎活动或 ≥32 MiB 专用显存占用".to_string(),
+                                        Some(g) => {
+                                            let a = &g.activities[0];
+                                            if a.engines.is_empty() {
+                                                format!("{}（PID {}）仅占显存 {}", a.process, a.pid, format_bytes(a.dedicated_bytes))
+                                            } else {
+                                                format!("最活跃：{}（PID {}）{:.1}% · {}", a.process, a.pid, a.max_pct, a.adapter)
+                                            }
+                                        }
+                                    };
+                                    ui.text(text).text_sm();
+                                    if ui.button("详情").clicked() { active_tab = 6; }
+                                });
+                            });
+                            ui.container(Style::row().gap(8).items_center().w_fill()).children(|ui| {
+                                if ui.button("文件 / 文件夹被谁占用").clicked() { active_tab = 2; }
+                                if ui.button("端口被谁占用").clicked() { active_tab = 3; }
+                                if ui.button("U 盘为何拔不出").clicked() { active_tab = 4; }
+                            });
+                            ui.text("首帧初检只跑廉价探针；详细探针耗时与后台刷新信息在「初检」标签页。").text_sm().muted();
+                        }
+                        1 => {
             // 卡片 1：谁在发声（M5，V0.1 亮点）
             ui.card().children(|ui| {
                 ui.heading(format!(
@@ -626,6 +746,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        2 => {
             // 卡片 2：谁占着这个文件 / 文件夹（M1）
             ui.card().children(|ui| {
                 ui.heading("谁占着这个文件 / 文件夹");
@@ -775,6 +897,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        3 => {
             // 卡片 3：谁占着这个端口（M3）
             ui.card().children(|ui| {
                 ui.heading("谁占着这个端口");
@@ -827,6 +951,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        4 => {
             // 卡片 3b：U 盘 / 移动盘为何拔不出（M2 · 目前只做“谁占着这个卷”）
             ui.card().children(|ui| {
                 ui.heading("U 盘 / 移动盘为何拔不出");
@@ -888,6 +1014,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        5 => {
             // 卡片 4：谁阻止了睡眠 / 谁唤醒了它（M4）
             ui.card().children(|ui| {
                 ui.heading("谁阻止了睡眠 / 谁唤醒了它");
@@ -970,6 +1098,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        6 => {
             // 卡片 5：谁在唤醒独立显卡（M6 / Spike C）
             ui.card().children(|ui| {
                 ui.heading("谁在用 GPU（独显 / 核显）");
@@ -1034,6 +1164,8 @@ impl App for Whothehell {
                 }
             });
 
+                        }
+                        7 => {
             // 卡片 3：初检明细（证明 300 ms 预算）
             ui.card().children(|ui| {
                 ui.heading("初检明细（预算 300 ms）");
@@ -1049,8 +1181,13 @@ impl App for Whothehell {
                     .text_sm();
                 }
             });
+                        }
+                        _ => {}
+                    }
+                });
+            });
         });
-        });
+        self.active_tab = active_tab;
 
         // ---- 6) 动作（在闭包外做，避免 &mut self 冲突）----
         if cancel_scan_clicked {

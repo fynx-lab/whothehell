@@ -24,6 +24,8 @@ It is intentionally **not** a persistent monitor, cleaner, service, driver, or a
 
 Current prototype coverage:
 
+- **UI**: fixed header + CPUI tabs — **Overview** shows only key status at a glance (sound, sleep blockers, removable drives, GPU, plus quick jumps); detailed tables and settings live in dedicated **Sound / Files / Ports / USB / Power / GPU / Startup probe** tabs.
+
 | Module | Feature |
 |---|---|
 | M1 | File/folder holders: Restart Manager fast pass + 4-worker handle scan, admin rescan, timeout/circuit-breaker and permission warnings |

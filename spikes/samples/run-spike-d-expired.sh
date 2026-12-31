@@ -6,7 +6,7 @@ PS="/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 BIN=$ROOT/spikes/spike0/target/release/audioscan.exe
 LOGD=/tmp/spiked
 mkdir -p "$LOGD"
-("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s09-audio-play.ps1' -HoldSeconds 60 > "$LOGD/s9b.log" 2>&1 &)
+("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s09-audio-play.ps1' -HoldSeconds 60 > "$LOGD/s9b.log" 2>&1 &)
 sleep 7
 PID9=$(tr -d '\r' < "$LOGD/s9b.log" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
 echo "S9 pid=$PID9 播放中："

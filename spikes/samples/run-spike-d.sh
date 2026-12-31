@@ -14,7 +14,7 @@ if not b.startswith(b'\xef\xbb\xbf'):
 PY
 
 echo "===== 启动 S9（循环播放 440Hz 正弦波） ====="
-("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s09-audio-play.ps1' -HoldSeconds 90 > "$LOGD/s9.log" 2>&1 &)
+("$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s09-audio-play.ps1' -HoldSeconds 90 > "$LOGD/s9.log" 2>&1 &)
 sleep 8
 tr -d '\r' < "$LOGD/s9.log" | head -3
 PID9=$(tr -d '\r' < "$LOGD/s9.log" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)

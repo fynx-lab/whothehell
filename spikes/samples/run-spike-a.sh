@@ -5,7 +5,7 @@ set -u
 ROOT=/mnt/d/Side/whodunit
 PS="/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 BIN=$ROOT/spikes/spike0/target/release/handlescan.exe
-TMPW='D:\Side\whothehell\spikes\tmp'
+TMPW='D:\Side\whodunit\spikes\tmp'
 TMP=$ROOT/spikes/tmp
 LOGD=/tmp/spikea
 mkdir -p "$TMP" "$LOGD"
@@ -23,10 +23,10 @@ pid_of() { # pid_of <logfile>
 }
 
 echo "===== 启动样本 ====="
-"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s01-write-lock.ps1'   -Path 'D:\Side\whothehell\spikes\tmp\s1.txt' -HoldSeconds 90 > "$LOGD/s1.log" 2>&1 &
-"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s02-readonly-open.ps1' -Path 'D:\Side\whothehell\spikes\tmp\s2.txt' -HoldSeconds 90 > "$LOGD/s2.log" 2>&1 &
-"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s03-dir-lock.ps1'      -Path 'D:\Side\whothehell\spikes\tmp\dirlock' -HoldSeconds 90 > "$LOGD/s3.log" 2>&1 &
-"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s05-sync-pipe.ps1'      -HoldSeconds 90 > "$LOGD/s5.log" 2>&1 &
+"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s01-write-lock.ps1'   -Path 'D:\Side\whodunit\spikes\tmp\s1.txt' -HoldSeconds 90 > "$LOGD/s1.log" 2>&1 &
+"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s02-readonly-open.ps1' -Path 'D:\Side\whodunit\spikes\tmp\s2.txt' -HoldSeconds 90 > "$LOGD/s2.log" 2>&1 &
+"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s03-dir-lock.ps1'      -Path 'D:\Side\whodunit\spikes\tmp\dirlock' -HoldSeconds 90 > "$LOGD/s3.log" 2>&1 &
+"$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s05-sync-pipe.ps1'      -HoldSeconds 90 > "$LOGD/s5.log" 2>&1 &
 bash "$ROOT/spikes/samples/s04-wsl-hold.sh" "$TMP/s4.txt" 90 > "$LOGD/s4.log" 2>&1 &
 sleep 12
 for n in 1 2 3 4 5; do echo "--- sample s$n ---"; tr -d '\r' < "$LOGD/s$n.log" | head -4; done

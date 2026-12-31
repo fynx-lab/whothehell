@@ -1,5 +1,5 @@
 ﻿# 对照诊断：Start-Process -Verb RunAs 拉起的提权 PowerShell 的 token 权限（会弹 UAC）
-$out = 'D:\Side\whothehell\spikes\tmp\whoami-ps.txt'
+$out = 'D:\Side\whodunit\spikes\tmp\whoami-ps.txt'
 Remove-Item $out -ErrorAction SilentlyContinue
 $cmd = "whoami /priv *> '$out'; whoami /groups *>> '$out'"
 Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile', '-Command', $cmd) -WindowStyle Hidden

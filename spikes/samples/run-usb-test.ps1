@@ -2,10 +2,10 @@
 # 只在一个可写分区创建临时文件，测试结束自动删除；不会写入 EFI 分区，也不会执行弹出。
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\samples\run-usb-test.ps1 -Drive F
-# 可选 -TestDirectory 指定盘上目录（默认盘符根目录，例如 D:\Side\whothehell\spikes\tmp 用于非 U 盘自测）
+# 可选 -TestDirectory 指定盘上目录（默认盘符根目录，例如 D:\Side\whodunit\spikes\tmp 用于非 U 盘自测）
 param(
     [string]$Drive = 'F',
-    [string]$Exe = 'D:\Side\whothehell\dist\whothehell.exe',
+    [string]$Exe = 'D:\Side\whodunit\dist\whothehell.exe',
     [string]$TestDirectory = ''
 )
 $ErrorActionPreference = 'Stop'

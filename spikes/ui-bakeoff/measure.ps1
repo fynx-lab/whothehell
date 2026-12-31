@@ -1,7 +1,7 @@
 ﻿# UI 栈对比测量：exe 体积 + 冷启动到窗口可见 + 空闲内存（工作集/私有）
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File measure.ps1
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # D:\Side\whothehell
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # D:\Side\whodunit
 $base = Join-Path $root 'spikes\ui-bakeoff'
 $apps = @(
     @{ name = 'cpui-hello';  exe = (Join-Path $base 'cpui-hello\target\release\cpui-hello.exe') },

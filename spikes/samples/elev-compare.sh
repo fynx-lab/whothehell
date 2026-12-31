@@ -14,18 +14,18 @@ OUT3="$TMP/elev-ps.txt"
 rm -f /mnt/d/Side/whodunit/spikes/tmp/elev-ps.txt
 
 # 样本：s01 写锁，保持
-nohup "$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whothehell\spikes\samples\s01-write-lock.ps1' -Path 'D:\Side\whothehell\spikes\tmp\elev-compare.txt' -HoldSeconds 240 > /tmp/elevcmp-sample.log 2>&1 &
+nohup "$PS" -NoProfile -ExecutionPolicy Bypass -File 'D:\Side\whodunit\spikes\samples\s01-write-lock.ps1' -Path 'D:\Side\whodunit\spikes\tmp\elev-compare.txt' -HoldSeconds 240 > /tmp/elevcmp-sample.log 2>&1 &
 sleep 5
 echo "sample: $(tr -d '\r' < /tmp/elevcmp-sample.log | head -1)"
 
 echo "=== 1) 非提权 --scan ==="
-"$BIN" --scan 'D:\Side\whothehell\spikes\tmp\elev-compare.txt' 2>&1 | tr -d '\r' | grep -E '统计|命中|错误' | head -3
+"$BIN" --scan 'D:\Side\whodunit\spikes\tmp\elev-compare.txt' 2>&1 | tr -d '\r' | grep -E '统计|命中|错误' | head -3
 
 echo "=== 2) --elevated-scan（ShellExecuteW runas，UAC #1）==="
-timeout 120 "$BIN" --elevated-scan 'D:\Side\whothehell\spikes\tmp\elev-compare.txt' 2>&1 | tr -d '\r' | grep -E 'worker|统计|失败|超时|提权' | head -4
+timeout 120 "$BIN" --elevated-scan 'D:\Side\whodunit\spikes\tmp\elev-compare.txt' 2>&1 | tr -d '\r' | grep -E 'worker|统计|失败|超时|提权' | head -4
 
 echo "=== 3) 提权 PowerShell 里跑 --scan（Start-Process -Verb RunAs，UAC #2）==="
-"$PS" -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-Command',\"& 'D:\Side\whothehell\target\release\whothehell.exe' --scan 'D:\Side\whothehell\spikes\tmp\elev-compare.txt' *> 'D:\Side\whothehell\spikes\tmp\elev-ps.txt'\" -WindowStyle Hidden" 2>&1 | tr -d '\r' | head -2
+"$PS" -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-Command',\"& 'D:\Side\whodunit\target\release\whothehell.exe' --scan 'D:\Side\whodunit\spikes\tmp\elev-compare.txt' *> 'D:\Side\whodunit\spikes\tmp\elev-ps.txt'\" -WindowStyle Hidden" 2>&1 | tr -d '\r' | head -2
 for i in $(seq 1 90); do
   if [ -s /mnt/d/Side/whodunit/spikes/tmp/elev-ps.txt ]; then break; fi
   sleep 1
