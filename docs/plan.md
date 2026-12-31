@@ -245,7 +245,7 @@
 
 **目标**：把所有"待验证"变成"已核实"；宁可在这里砍功能，也不要在 UI 里翻车。
 
-1. **建仓与纪律**：仓库、`CONTRIBUTING`/`SECURITY` 已建；GitHub Actions 已包含 Windows 构建、单元测试、实际进程句柄回归、20 MiB 体积门禁与静态 CRT 门禁。VirusTotal 检测、签名与发布流程尚未落地。2026-12-30：发布候选 `dist/whodunit.exe` 的 Defender 自定义扫描（`MpCmdRun -ScanType 3 -File ... -DisableRemediation`）**found no threats**。
+1. **建仓与纪律**：仓库、`CONTRIBUTING`/`SECURITY` 已建；GitHub Actions 已包含 Windows 构建、单元测试、实际进程句柄回归、20 MiB 体积门禁与静态 CRT 门禁。VirusTotal 检测、签名与发布流程尚未落地。2026-12-30：发布候选 `dist/whodunit.exe` 的 Defender 自定义扫描（`MpCmdRun -ScanType 3 -File ... -DisableRemediation`）**found no threats**。2026-12-31 VirusTotal 首扫：**2/74 误报待申诉（Microsoft Wacatac.B!ml / SecureAge APEX Malicious），在线引擎门禁未通过**，详见 `docs/spikes/reports/virustotal-2026-12-31.md`。
 2. **Spike A — 句柄深扫**（最大技术风险）
    - 过关：7 个场景全部符合预期（见 02 号文档 F1 的验收表）；全表扫描期间遇阻塞句柄不挂起；Defender 对**发布 exe** 自定义扫描 0 检出；非管理员/管理员结果差异符合预期。整盘扫描不作为发布门禁（2026-12-30 口径修正：整盘扫描检查的是个人机无关文件，不能证明本工具正确性）。
    - 产出：`docs/spikes/handle-scan.md`（耗时分布、命中率、误报、截断行为、预算取值建议）。
